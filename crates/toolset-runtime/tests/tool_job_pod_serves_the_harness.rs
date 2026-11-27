@@ -29,7 +29,7 @@ async fn the_pod_serves_run_executes_the_assignment_and_streams_frames_back() {
     drop(reserve);
 
     // The pod is the server. It runs the `Write` builtin named in its config.
-    let service = toolset_runtime::ToolJobService::new("Write");
+    let service = toolset_runtime::ToolJobService::new("Write", toolset_runtime::parts::IMAGE_ROOT);
     tokio::spawn(async move {
         Server::builder()
             .add_service(ToolJobServer::new(service))

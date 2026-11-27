@@ -1,7 +1,7 @@
 //! Typed-frame assembly for tool answers.
 //!
 //! A dispatch script (or in-process builtin) returns an image by writing the
-//! bytes to a scratch file in the toolset's own `/tmp` emptyDir and printing a
+//! bytes to a scratch file under [`IMAGE_ROOT`] and printing a
 //! structured marker line on stdout that names the file and its media type. The
 //! runtime turns a call's captured output into an ordered sequence of typed
 //! frames: each marker line becomes a toolset-side `image` frame (its scratch
@@ -14,11 +14,17 @@ use proto_common::content_block::Block;
 use proto_common::tool_result_frame::Frame;
 use proto_common::{ContentBlock, ImageBlock, ToolComplete, ToolOutcome, ToolResultFrame};
 use shared::scrub::ScrubSet;
+use std::path::Path;
 
 /// Tool-answer image cap: 3.5 MiB. Stays under tonic's 4 MiB decode limit on
 /// the internal Rust hops the answer crosses. A larger image is rejected with
 /// an error rather than truncated.
 pub const MAX_IMAGE_BYTES: usize = 3_670_016;
+
+/// The only directory an image marker may name a file in. It holds no
+/// credential (those stage under `/tmp/credentials`), so a marker in planted
+/// text cannot make the runtime ship a credential file as an image.
+pub const IMAGE_ROOT: &str = "/tmp/images";
 
 /// Sentinel prefixing a stdout line that references an image scratch file
 /// rather than carrying tool text. The ASCII unit-separator (`0x1F`)
@@ -79,18 +85,20 @@ pub fn image_part_or_oversize_error(
 /// frame before it leaves the toolset, so neither the model-facing result nor
 /// the persisted execution log ever holds an unscrubbed secret. The terminal is
 /// an error when the child exited non-zero or an image reference failed.
+/// `image_root` is the one directory an image marker may name a file in.
 pub fn frames_for(
     stdout: &str,
     stderr: &str,
     exit_code: i32,
     scrub: &ScrubSet,
+    image_root: &Path,
 ) -> Vec<ToolResultFrame> {
     let mut frames = Vec::new();
     let mut image_error = false;
 
     for piece in stdout.split_inclusive('\n') {
         let line = piece.strip_suffix('\n').unwrap_or(piece);
-        let (frame, err) = stdout_line_frame(line, scrub);
+        let (frame, err) = stdout_line_frame(line, scrub, image_root);
         if err {
             image_error = true;
         }
@@ -124,9 +132,13 @@ pub fn frames_for(
 /// unreachable non-image `Ok` shape, which emits no frame. Shared by the
 /// buffered [`frames_for`] and the incremental [`crate::execute::stream_frames`]
 /// producer so both apply the marker/scrub rules identically per line.
-pub(crate) fn stdout_line_frame(line: &str, scrub: &ScrubSet) -> (Option<ToolResultFrame>, bool) {
+pub(crate) fn stdout_line_frame(
+    line: &str,
+    scrub: &ScrubSet,
+    image_root: &Path,
+) -> (Option<ToolResultFrame>, bool) {
     match parse_image_marker(line) {
-        Some(marker) => match read_scratch_image(&marker.path) {
+        Some(marker) => match read_scratch_image(&marker.path, image_root) {
             Ok(bytes) => match image_part_or_oversize_error(&marker.media_type, bytes) {
                 Ok(ContentBlock {
                     block: Some(Block::Image(img)),
@@ -195,10 +207,19 @@ fn parse_image_marker(line: &str) -> Option<ImageMarker> {
 }
 
 /// Read a scratch image file and remove it. The bytes never ride the text
-/// stream and the file lives in the toolset's own ephemeral filesystem.
-fn read_scratch_image(path: &str) -> std::io::Result<Vec<u8>> {
-    let bytes = std::fs::read(path)?;
-    let _ = std::fs::remove_file(path);
+/// stream. A path that does not resolve, through any symlink or `..`, to a
+/// regular file inside `root` is refused, neither read nor removed.
+fn read_scratch_image(path: &str, root: &Path) -> std::io::Result<Vec<u8>> {
+    let root = root.canonicalize()?;
+    let file = Path::new(path).canonicalize()?;
+    if !file.starts_with(&root) || !file.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("{path} is not a file under {}", root.display()),
+        ));
+    }
+    let bytes = std::fs::read(&file)?;
+    let _ = std::fs::remove_file(&file);
     Ok(bytes)
 }
 
@@ -225,7 +246,7 @@ mod tests {
         std::fs::write(&path, vec![0u8; MAX_IMAGE_BYTES + 1]).unwrap();
 
         let stdout = format!("{}\n", marker("image/png", path.to_str().unwrap()));
-        let frames = frames_for(&stdout, "", 0, &no_scrub());
+        let frames = frames_for(&stdout, "", 0, &no_scrub(), dir.path());
         assert!(
             !variants(&frames)
                 .iter()

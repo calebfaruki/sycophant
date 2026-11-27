@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -30,14 +31,17 @@ const RESULT_CHANNEL_CAPACITY: usize = 64;
 pub struct ToolJobService {
     tool_name: String,
     scrub: Arc<ScrubSet>,
+    image_root: Arc<PathBuf>,
     activity: Arc<Activity>,
 }
 
 impl ToolJobService {
-    pub fn new(tool_name: impl Into<String>) -> Self {
+    /// `image_root` is the one directory an image marker may name a file in.
+    pub fn new(tool_name: impl Into<String>, image_root: impl Into<PathBuf>) -> Self {
         Self {
             tool_name: tool_name.into(),
             scrub: Arc::new(ScrubSet::from_env_var("TOOLSET_SCRUB_SECRETS")),
+            image_root: Arc::new(image_root.into()),
             activity: Arc::new(Activity::new()),
         }
     }
@@ -97,6 +101,7 @@ impl ToolJob for ToolJobService {
         let (tx, rx) = tokio::sync::mpsc::channel::<ToolResultFrame>(RESULT_CHANNEL_CAPACITY);
         let tool_name = self.tool_name.clone();
         let scrub = self.scrub.clone();
+        let image_root = self.image_root.clone();
         let activity = self.activity.clone();
         tokio::spawn(async move {
             let working_dir = if assignment.working_dir.is_empty() {
@@ -119,9 +124,13 @@ impl ToolJob for ToolJobService {
                     &cancel,
                 )
                 .await;
-                for frame in
-                    parts::frames_for(&result.stdout, &result.stderr, result.exit_code, &scrub)
-                {
+                for frame in parts::frames_for(
+                    &result.stdout,
+                    &result.stderr,
+                    result.exit_code,
+                    &scrub,
+                    &image_root,
+                ) {
                     if tx.send(frame).await.is_err() {
                         break;
                     }
@@ -129,7 +138,7 @@ impl ToolJob for ToolJobService {
             } else {
                 let cmd =
                     execute::compose_dispatch_command(&tool_name, &assignment.args, working_dir);
-                execute::stream_frames(cmd, &cancel, None, &scrub, tx).await;
+                execute::stream_frames(cmd, &cancel, None, &scrub, &image_root, tx).await;
             }
 
             activity.completed.fetch_add(1, Ordering::SeqCst);

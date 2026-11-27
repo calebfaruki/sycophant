@@ -12,9 +12,11 @@
 use proto_common::tool_result_frame::Frame;
 use proto_common::{ToolComplete, ToolOutcome, ToolResultFrame};
 use shared::scrub::ScrubSet;
+use std::path::Path;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use toolset_runtime::execute::stream_frames;
+use toolset_runtime::parts::IMAGE_ROOT;
 
 fn no_scrub() -> ScrubSet {
     ScrubSet::from_env_var("__UNSET_TERMINAL_TEST_SCRUB__")
@@ -60,7 +62,7 @@ async fn collect(
     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     tokio::time::timeout(
         Duration::from_secs(10),
-        stream_frames(cmd, cancel, timeout, scrub, tx),
+        stream_frames(cmd, cancel, timeout, scrub, Path::new(IMAGE_ROOT), tx),
     )
     .await
     .expect("stream_frames must reach its terminal and return");

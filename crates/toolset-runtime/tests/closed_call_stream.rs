@@ -19,6 +19,7 @@ use toolset_proto::tool_job_client::ToolJobClient;
 use toolset_proto::tool_job_server::ToolJobServer;
 use toolset_proto::{RunToolCommand, ToolCallAssignment};
 use toolset_runtime::execute::stream_frames;
+use toolset_runtime::parts::IMAGE_ROOT;
 
 mod common;
 use common::{alive, KillOnDrop};
@@ -84,7 +85,7 @@ async fn serve(tool: &str) -> String {
     let reserve = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = reserve.local_addr().unwrap();
     drop(reserve);
-    let service = toolset_runtime::ToolJobService::new(tool);
+    let service = toolset_runtime::ToolJobService::new(tool, IMAGE_ROOT);
     tokio::spawn(async move {
         Server::builder()
             .add_service(ToolJobServer::new(service))
@@ -213,7 +214,7 @@ async fn a_printing_command_dies_when_its_output_stream_closes() {
     let producer = tokio::spawn(async move {
         let cancel = CancellationToken::new();
         let scrub = ScrubSet::from_env_var("__UNSET_CLOSED_STREAM_TEST_SCRUB__");
-        stream_frames(cmd, &cancel, None, &scrub, tx).await;
+        stream_frames(cmd, &cancel, None, &scrub, Path::new(IMAGE_ROOT), tx).await;
     });
 
     tokio::time::timeout(Duration::from_secs(5), rx.recv())

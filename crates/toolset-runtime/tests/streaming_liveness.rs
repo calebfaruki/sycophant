@@ -8,9 +8,11 @@
 
 use proto_common::tool_result_frame::Frame;
 use shared::scrub::ScrubSet;
+use std::path::Path;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use toolset_runtime::execute::stream_frames;
+use toolset_runtime::parts::IMAGE_ROOT;
 
 fn no_scrub() -> ScrubSet {
     ScrubSet::from_env_var("__UNSET_LIVENESS_TEST_SCRUB__")
@@ -39,7 +41,15 @@ async fn a_stdout_frame_is_emitted_while_the_child_is_still_running() {
     let producer_cancel = cancel.clone();
     let scrub = no_scrub();
     let handle = tokio::spawn(async move {
-        stream_frames(cmd, &producer_cancel, None, &scrub, tx).await;
+        stream_frames(
+            cmd,
+            &producer_cancel,
+            None,
+            &scrub,
+            Path::new(IMAGE_ROOT),
+            tx,
+        )
+        .await;
     });
 
     let first = tokio::time::timeout(Duration::from_secs(3), rx.recv())

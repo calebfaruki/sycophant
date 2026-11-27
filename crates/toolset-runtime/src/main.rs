@@ -5,6 +5,7 @@ use serde::Deserialize;
 use shared::grpc_client::{H2_KEEPALIVE_INTERVAL, H2_KEEPALIVE_TIMEOUT};
 use tonic::transport::Server;
 use toolset_proto::tool_job_server::ToolJobServer;
+use toolset_runtime::parts::IMAGE_ROOT;
 use toolset_runtime::ToolJobService;
 use tracing::info;
 
@@ -28,6 +29,8 @@ async fn main() -> anyhow::Result<()> {
     // Stage every toolset Secret to its target before serving, so a credential
     // that never landed fails the pod rather than looking like a running start.
     stage_credentials()?;
+    std::fs::create_dir_all(IMAGE_ROOT)
+        .map_err(|e| anyhow::anyhow!("image scratch directory {IMAGE_ROOT}: {e}"))?;
 
     // The pod is a pure server: the harness dials it, sends the tool-call
     // assignment as the first message on the held stream and reads result
@@ -35,7 +38,7 @@ async fn main() -> anyhow::Result<()> {
     // harness, so a harness that stops answering closes its calls' streams.
     // Ingress is netpol-scoped to the same-agent harness, so the surface
     // authenticates structurally.
-    let service = ToolJobService::new(tool_name);
+    let service = ToolJobService::new(tool_name, IMAGE_ROOT);
     let watcher = service.shutdown_watcher();
     let addr = ([0, 0, 0, 0], TOOL_JOB_PORT).into();
     info!(%addr, "serving ToolJob");

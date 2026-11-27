@@ -32,10 +32,37 @@ where
     })
 }
 
+/// SIGKILLs a call's whole process group, the child and everything it started
+/// that stayed in the group, when dropped. The child leads its own group
+/// (`process_group(0)`), so the group id is its PID and other calls' groups are
+/// untouched. A process that leaves the group (`setsid`) is not reached.
+/// It kills once, so a later drop never signals a group id the kernel has
+/// since handed to another call.
+struct GroupKill(Option<nix::unistd::Pid>);
+
+impl GroupKill {
+    fn new(child: &tokio::process::Child) -> Self {
+        Self(child.id().map(|id| nix::unistd::Pid::from_raw(id as i32)))
+    }
+
+    fn kill(&mut self) {
+        if let Some(pgid) = self.0.take() {
+            // ESRCH means the group is already gone.
+            let _ = nix::sys::signal::killpg(pgid, nix::sys::signal::Signal::SIGKILL);
+        }
+    }
+}
+
+impl Drop for GroupKill {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
 /// The trusted runtime spawning and supervising a model-authored child under
 /// cancellation. Pipes the child's output, then races its exit against the
 /// turn's cancellation (and an optional deadline) in one `biased` `select!`:
-/// if either fires, SIGKILL and reap the retained child. Reports how it ended
+/// if either fires, SIGKILL the child's process group and reap the child. Reports how it ended
 /// via `CommandResult`, with `terminated_by_signal` set for a killed child.
 /// Output is drained by reader tasks taken before the race, since
 /// `wait_with_output` would consume the child and preclude a kill.
@@ -48,7 +75,9 @@ pub(crate) async fn run_supervised_child(
 
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
+    cmd.process_group(0);
     let mut child = cmd.spawn()?;
+    let mut group = GroupKill::new(&child);
 
     let stdout_task = spawn_reader(child.stdout.take());
     let stderr_task = spawn_reader(child.stderr.take());
@@ -70,16 +99,19 @@ pub(crate) async fn run_supervised_child(
     let outcome = tokio::select! {
         biased;
         _ = cancel.cancelled() => {
-            let _ = child.start_kill();
+            group.kill();
             Outcome::Killed(child.wait().await.ok())
         }
         _ = deadline => {
-            let _ = child.start_kill();
+            group.kill();
             let _ = child.wait().await;
             Outcome::TimedOut
         }
         res = child.wait() => Outcome::Exited(res?),
     };
+    // Kill what the child left behind before draining: a background process
+    // holding the inherited pipes would otherwise keep them open forever.
+    group.kill();
 
     let stdout = String::from_utf8_lossy(&stdout_task.await.unwrap_or_default()).into_owned();
     let stderr = String::from_utf8_lossy(&stderr_task.await.unwrap_or_default()).into_owned();
@@ -149,8 +181,9 @@ pub fn compose_dispatch_command(
 /// line forwarded the instant the reader yields it. Per-line marker parsing and
 /// scrubbing follow [`crate::parts`]; stdout and stderr stay distinct typed
 /// frames; a single terminal [`ToolComplete`] closes the stream. The child stays
-/// supervised: a fired `cancel` (or the optional `timeout`) SIGKILLs it, which
-/// EOFs the pipes and drains the readers, and the terminal reports
+/// supervised: a fired `cancel` or `timeout`, the child's exit, or a closed
+/// output stream SIGKILLs the child's process group, which EOFs the pipes and
+/// drains the readers, and the terminal reports
 /// `exit_code: -1` for a killed/timed-out child (same sentinel as
 /// [`run_supervised_child`]); already-forwarded frames remain.
 pub async fn stream_frames(
@@ -158,15 +191,14 @@ pub async fn stream_frames(
     cancel: &CancellationToken,
     timeout: Option<std::time::Duration>,
     scrub: &ScrubSet,
+    image_root: &std::path::Path,
     tx: tokio::sync::mpsc::Sender<ToolResultFrame>,
 ) {
     use tokio::io::AsyncBufReadExt;
 
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
-    // A closed output stream returns early and drops the child, which must
-    // die with it rather than keep running unwatched.
-    cmd.kill_on_drop(true);
+    cmd.process_group(0);
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -182,6 +214,9 @@ pub async fn stream_frames(
             return;
         }
     };
+    // Dropped on every return below, so an early return on a closed output
+    // stream kills the whole group, not only the child.
+    let mut group = GroupKill::new(&child);
 
     let mut stdout_lines = child
         .stdout
@@ -206,26 +241,32 @@ pub async fn stream_frames(
     let mut image_error = false;
     let mut aborted = false;
     let mut timed_out = false;
+    let mut exited = None;
 
     // Pump both pipes concurrently, forwarding each line as a frame the instant
-    // it arrives, while racing the turn cancel and the optional deadline. On
-    // cancel/timeout we SIGKILL the child, which EOFs the pipes so the readers
-    // drain and the loop ends.
+    // it arrives, while racing the turn cancel, the optional deadline and the
+    // child's exit. Cancel, timeout and exit each SIGKILL the child's group,
+    // which EOFs the pipes even when a background process inherited them, so
+    // the readers drain and the loop ends.
     while stdout_open || stderr_open {
         tokio::select! {
             biased;
             _ = cancel.cancelled(), if !aborted => {
-                let _ = child.start_kill();
+                group.kill();
                 aborted = true;
             }
             _ = &mut deadline, if !aborted => {
-                let _ = child.start_kill();
+                group.kill();
                 aborted = true;
                 timed_out = true;
             }
+            status = child.wait(), if exited.is_none() => {
+                group.kill();
+                exited = Some(status);
+            }
             line = next_line(&mut stdout_lines), if stdout_open => match line {
                 Some(l) => {
-                    let (frame, err) = crate::parts::stdout_line_frame(&l, scrub);
+                    let (frame, err) = crate::parts::stdout_line_frame(&l, scrub, image_root);
                     if err {
                         image_error = true;
                     }
@@ -251,7 +292,10 @@ pub async fn stream_frames(
     // Reap the child (killed or exited) and read its real exit code. A
     // killed/timed-out child reports the -1 sentinel, matching
     // `run_supervised_child`.
-    let status = child.wait().await.ok();
+    let status = match exited {
+        Some(status) => status.ok(),
+        None => child.wait().await.ok(),
+    };
     let exit_code = if aborted {
         -1
     } else {

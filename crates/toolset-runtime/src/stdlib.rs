@@ -22,7 +22,7 @@ const SEARCH_MAX_COUNT_PER_FILE: &str = "100";
 /// Dispatch an in-process builtin. Returns a `CommandResult` whose stdout the
 /// runtime parses for image markers exactly as it does a toolset-dispatch
 /// script's — so a builtin returns an image the same way: write the bytes to a
-/// scratch file under the toolset's `/tmp` and emit a `parts` image-marker line
+/// scratch file under `parts::IMAGE_ROOT` and emit a `parts` image-marker line
 /// on stdout (`\x1fTOOLSET-IMAGE\x1f{media_type}\x1f{path}`). Un-marked stdout
 /// stays a text part.
 pub async fn dispatch_builtin(

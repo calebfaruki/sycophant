@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 toolset-proto.workspace = true
 anyhow.workspace = true
+nix.workspace = true
 proto-common.workspace = true
 shared.workspace = true
 serde.workspace = true
