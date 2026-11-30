@@ -1,11 +1,3 @@
-//! Harness-local runtime tools: `ReadInstructions`, `ListInstructions`,
-//! `Think`, `ReadArchive` and the sub-agent tools.
-//!
-//! These are framework-defined tools the LLM can call. The harness advertises
-//! them alongside the toolset-served tools and dispatches them in-process.
-//! Instruction content is read directly from this agent's mounted instructions
-//! volume as an arbitrary read-only file tree; they never fabricate results.
-
 use proto_common::{content_text, text_block, CallToolResponse, EntryKind, Sender, ToolInfo};
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
@@ -24,7 +16,6 @@ const LIST_SUB_AGENTS_TOOL_NAME: &str = "ListSubAgents";
 const READ_SUB_AGENT_LOG_TOOL_NAME: &str = "ReadSubAgentLog";
 pub(crate) const MESSAGE_SUB_AGENT_TOOL_NAME: &str = "MessageSubAgent";
 pub(crate) const STOP_SUB_AGENT_TOOL_NAME: &str = "StopSubAgent";
-/// The tools a harness offers only with its sub-agents' hub.
 pub(crate) const SUB_AGENT_TOOLS: [&str; 5] = [
     START_SUB_AGENT_TOOL_NAME,
     LIST_SUB_AGENTS_TOOL_NAME,
@@ -33,21 +24,14 @@ pub(crate) const SUB_AGENT_TOOLS: [&str; 5] = [
     STOP_SUB_AGENT_TOOL_NAME,
 ];
 
-/// Cap on the paths `ListInstructions` returns and the primary prompt's tree map
-/// lists.
 pub(crate) const LIST_CAP: usize = 1000;
 
-/// Terminal control-flow carrier for the dispatch chain. `Error` folds into an
-/// `is_error` tool result the agent loop continues on; `Cancelled` is a
-/// distinct terminal signal that drives the whole turn to Cancelled and must
-/// never ride the `is_error` funnel.
 #[derive(Debug)]
 pub(crate) enum DispatchAbort {
     Error(String),
     Cancelled,
 }
 
-/// Static definitions advertised by the router at construction time.
 pub(crate) fn tool_definitions() -> Vec<ToolInfo> {
     vec![
         ToolInfo {
@@ -144,8 +128,6 @@ pub(crate) fn tool_definitions() -> Vec<ToolInfo> {
     ]
 }
 
-/// The sub-agent tools, offered only by a harness that is not a sub-agent's
-/// own.
 pub(crate) fn sub_agent_definitions() -> Vec<ToolInfo> {
     let def = |name: &str, description: &str, properties: serde_json::Value, required: &[&str]| {
         ToolInfo {
@@ -264,7 +246,6 @@ struct EntryJson {
     text: String,
 }
 
-/// Entrypoint used by `ToolRouter::call_tool` for `Runtime`-source tools.
 pub(crate) async fn dispatch(
     name: &str,
     input_json: &str,
@@ -281,10 +262,6 @@ pub(crate) async fn dispatch(
     }
 }
 
-/// `ReadInstructions(path, offset?, limit?)`: return a file's body from the
-/// agent instruction tree with any frontmatter stripped, optionally sliced to
-/// a 1-based window of body lines. Every failure is an `is_error` tool result
-/// the LLM sees.
 fn dispatch_read(
     input_json: &str,
     instructions: &Instructions,
@@ -317,9 +294,6 @@ fn dispatch_read(
     }
 }
 
-/// `StartSubAgent(sub_agent, mandate)`: the new sub-agent's path, or the
-/// error that kept it from starting. The other sub-agent tools take a path,
-/// `<sub_agent>/<id>`. `MessageSubAgent` sends its message from `sender`.
 pub(crate) async fn dispatch_sub_agent_tool(
     name: &str,
     input_json: &str,
@@ -367,7 +341,6 @@ fn args<T: serde::de::DeserializeOwned>(input_json: &str) -> Result<T, String> {
     serde_json::from_str(input_json).map_err(|e| format!("invalid arguments: {e}"))
 }
 
-/// `ListInstructions()`: the agent tree's flat sorted file paths, capped.
 fn dispatch_list(instructions: &Instructions, agent: &str) -> Result<CallToolResponse, String> {
     let paths = instructions.list_tree(agent, LIST_CAP);
     let json = serde_json::to_string(&paths).map_err(|e| format!("serialize: {e}"))?;
@@ -377,11 +350,6 @@ fn dispatch_list(instructions: &Instructions, agent: &str) -> Result<CallToolRes
     })
 }
 
-/// `ReadArchive(archive, offset?, limit?)`: the entries of archive
-/// `conversation.log.<archive>.gz` (1 the newest), paged by [`page`].
-/// The file name is built from the integer alone, so the tool reaches neither
-/// the current window nor any other name at the root. A missing archive (0 included) and
-/// every read failure are error results.
 async fn dispatch_read_archive(
     input_json: &str,
     log: &RwLock<ConversationLog>,
@@ -409,7 +377,6 @@ async fn dispatch_read_archive(
     })
 }
 
-/// `entries`, paged by [`page`], as a JSON array of text entries.
 fn entries_json(
     entries: Vec<EntrySnapshot>,
     offset: Option<usize>,
@@ -421,7 +388,6 @@ fn entries_json(
         .map(|e| EntryJson {
             seq: e.seq,
             ts: e.ts,
-            // The rewrite turns a tool result into a user turn; keep the stored role.
             role: e.message.role.clone(),
             text: content_text(&tool_turn_as_text(e.message).content),
         })
@@ -448,7 +414,6 @@ mod tests {
     use crate::conversation::{ConversationStore, LogEntry};
     use crate::test_doubles::{empty_agent_state, record, test_instructions, write_md, TEST_AG};
 
-    /// Dispatch against an in-process instructions with a throwaway agent state.
     async fn run_dispatch(
         name: &str,
         input: &str,
@@ -496,7 +461,6 @@ mod tests {
             "first body line\nsecond body line\n"
         );
 
-        // The line window counts body lines, not the stripped frontmatter's.
         let resp = run_dispatch(
             "ReadInstructions",
             r#"{"path":"agents/reviewer/AGENTS.md","offset":2,"limit":1}"#,
@@ -522,10 +486,6 @@ mod tests {
         assert!(err.contains("unknown runtime tool"), "{err}");
     }
 
-    // ReadArchive is offered, and the model must name an archive. With no archive on disk, archive 0 (logrotate never makes
-    // one) and archive 3 are each the exact "no archive" error result, a
-    // non-integer is an invalid-arguments error result, and none of them reads
-    // the current conversation.log.
     #[tokio::test]
     async fn read_archive_is_offered_and_refuses_zero_a_missing_archive_and_a_non_integer() {
         let defs = tool_definitions();
@@ -582,9 +542,6 @@ mod tests {
         );
     }
 
-    /// A store whose one archive, 1, holds five entries: a clear entry with no
-    /// content, an assistant reply, an assistant turn that only calls a tool,
-    /// that tool's error result and a last user turn.
     struct OneArchive;
 
     #[async_trait::async_trait]

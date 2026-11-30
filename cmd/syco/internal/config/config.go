@@ -1,5 +1,3 @@
-// Package config implements profile-based TOML config, credentials, and history
-// for the syco CLI.
 package config
 
 import (
@@ -18,7 +16,6 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// Profile holds the resolved configuration for the active profile.
 type Profile struct {
 	Name    string
 	Server  string
@@ -26,7 +23,6 @@ type Profile struct {
 	Minimal bool
 }
 
-// configFile is the TOML structure of config.toml.
 type configFile struct {
 	Default defaultSection            `toml:"default"`
 	Profile map[string]profileSection `toml:"profile"`
@@ -42,7 +38,6 @@ type profileSection struct {
 	Agent  string `toml:"agent,omitempty"`
 }
 
-// resolveProfileName picks the active profile: flag > env > config default.
 func resolveProfileName(cfg *configFile, profileFlag string) string {
 	name := cfg.Default.Profile
 	if envProfile := os.Getenv("SYCO_PROFILE"); envProfile != "" {
@@ -54,7 +49,6 @@ func resolveProfileName(cfg *configFile, profileFlag string) string {
 	return name
 }
 
-// readConfig decodes config.toml and returns it with its path.
 func readConfig(configDir string) (*configFile, string, error) {
 	cfgPath := filepath.Join(configDir, "config.toml")
 	var cfg configFile
@@ -64,8 +58,6 @@ func readConfig(configDir string) (*configFile, string, error) {
 	return &cfg, cfgPath, nil
 }
 
-// LoadProfile resolves the active profile from the config directory.
-// profileFlag is the --profile override (empty means not set).
 func LoadProfile(configDir, profileFlag string) (*Profile, error) {
 	cfg, _, err := readConfig(configDir)
 	if err != nil {
@@ -82,7 +74,6 @@ func LoadProfile(configDir, profileFlag string) (*Profile, error) {
 		return nil, fmt.Errorf("profile %q not found in config.toml", name)
 	}
 
-	// Resolve server: env > profile
 	server := section.Server
 	if envServer := os.Getenv("SYCO_SERVER"); envServer != "" {
 		server = envServer
@@ -95,7 +86,6 @@ func LoadProfile(configDir, profileFlag string) (*Profile, error) {
 		return nil, fmt.Errorf("invalid server %q: must be host:port", server)
 	}
 
-	// Resolve agent: env > profile
 	agent := section.Agent
 	if envAgent := os.Getenv("SYCO_AGENT"); envAgent != "" {
 		agent = envAgent
@@ -109,7 +99,6 @@ func LoadProfile(configDir, profileFlag string) (*Profile, error) {
 	}, nil
 }
 
-// SetAgent writes the agent to the active profile in config.toml.
 func SetAgent(configDir, profileFlag, agent string) error {
 	cfg, cfgPath, err := readConfig(configDir)
 	if err != nil {
@@ -129,7 +118,6 @@ func SetAgent(configDir, profileFlag, agent string) error {
 	return writeConfig(cfgPath, cfg)
 }
 
-// ListProfiles returns all profile names from config.toml.
 func ListProfiles(configDir string) ([]string, error) {
 	cfg, _, err := readConfig(configDir)
 	if err != nil {
@@ -144,7 +132,6 @@ func ListProfiles(configDir string) ([]string, error) {
 	return names, nil
 }
 
-// UseProfile sets the active profile in [default].profile.
 func UseProfile(configDir, name string) error {
 	cfg, cfgPath, err := readConfig(configDir)
 	if err != nil {
@@ -168,22 +155,18 @@ func writeConfig(path string, cfg *configFile) error {
 	return toml.NewEncoder(f).Encode(cfg)
 }
 
-// --- Credentials ---
-
 type credentialsFile map[string]credentialEntry
 
 type credentialEntry struct {
 	Token string `toml:"token"`
 }
 
-// SaveToken writes a token for the given profile.
 func SaveToken(configDir, profile, token string) error {
 	return updateCredentials(configDir, func(creds credentialsFile) {
 		creds[profile] = credentialEntry{Token: token}
 	})
 }
 
-// updateCredentials applies change to credentials.toml.
 func updateCredentials(configDir string, change func(credentialsFile)) error {
 	credPath := filepath.Join(configDir, "credentials.toml")
 	creds := make(credentialsFile)
@@ -205,9 +188,6 @@ func updateCredentials(configDir string, change func(credentialsFile)) error {
 	return writeReplacing(configDir, "credentials.toml", buf.Bytes())
 }
 
-// writeReplacing writes data to a temporary file and renames it over
-// dir/name, so a crash never leaves half a file. os.CreateTemp makes the
-// file 0600, which credentials.toml needs because it holds tokens.
 func writeReplacing(dir, name string, data []byte) error {
 	tmp, err := os.CreateTemp(dir, name+".*")
 	if err != nil {
@@ -224,7 +204,6 @@ func writeReplacing(dir, name string, data []byte) error {
 	return os.Rename(tmp.Name(), filepath.Join(dir, name))
 }
 
-// LoadToken reads and validates (expiry only) the token for a profile.
 func LoadToken(configDir, profile string) (string, error) {
 	credPath := filepath.Join(configDir, "credentials.toml")
 	creds := make(credentialsFile)
@@ -244,15 +223,12 @@ func LoadToken(configDir, profile string) (string, error) {
 	return entry.Token, nil
 }
 
-// DeleteToken removes the token for a profile.
 func DeleteToken(configDir, profile string) error {
 	return updateCredentials(configDir, func(creds credentialsFile) {
 		delete(creds, profile)
 	})
 }
 
-// decodeJWTPayload extracts and base64-decodes the payload section of a JWT.
-// No signature validation — the relay does that.
 func decodeJWTPayload(token string) ([]byte, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) < 2 {
@@ -268,7 +244,6 @@ func decodeJWTPayload(token string) ([]byte, error) {
 	return base64.URLEncoding.DecodeString(payload)
 }
 
-// checkTokenExpiry refuses a token whose exp claim has passed or is absent.
 func checkTokenExpiry(token string) error {
 	exp, err := TokenExpiry(token)
 	if err != nil || !exp.After(time.Now()) {
@@ -277,7 +252,6 @@ func checkTokenExpiry(token string) error {
 	return nil
 }
 
-// TokenSubject extracts the sub claim from a JWT (no signature validation).
 func TokenSubject(token string) (string, error) {
 	decoded, err := decodeJWTPayload(token)
 	if err != nil {
@@ -292,8 +266,6 @@ func TokenSubject(token string) (string, error) {
 	return claims.Sub, nil
 }
 
-// TokenEmail extracts the email claim from a JWT (no signature validation).
-// Returns empty string if absent.
 func TokenEmail(token string) string {
 	decoded, err := decodeJWTPayload(token)
 	if err != nil {
@@ -308,7 +280,6 @@ func TokenEmail(token string) string {
 	return claims.Email
 }
 
-// TokenExpiry extracts the exp claim from a JWT and returns it as a time.
 func TokenExpiry(token string) (time.Time, error) {
 	decoded, err := decodeJWTPayload(token)
 	if err != nil {
@@ -323,7 +294,6 @@ func TokenExpiry(token string) (time.Time, error) {
 	return time.Unix(claims.Exp, 0), nil
 }
 
-// ConfigDir returns the config directory, respecting SYCO_CONFIG_DIR.
 func ConfigDir() string {
 	if dir := os.Getenv("SYCO_CONFIG_DIR"); dir != "" {
 		return dir

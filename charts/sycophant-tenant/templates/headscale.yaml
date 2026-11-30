@@ -3,8 +3,6 @@
 {{- $serverUrl := required "headscale.serverUrl is required when headscale.enabled=true" $hs.serverUrl }}
 {{- $acmeEnabled := $hs.acme.enabled }}
 {{- $listenPort := ternary "443" "8080" $acmeEnabled }}
-{{- /* Derive hostname for the LE cert from serverUrl. urlParse handles
-       https://host[:port][/path] and we strip the port via split. */}}
 {{- $acmeHostname := "" }}
 {{- if $acmeEnabled }}
   {{- $acmeHostname = index (splitList ":" (urlParse $serverUrl).host) 0 }}
@@ -18,8 +16,6 @@ metadata:
     app.kubernetes.io/component: headscale
     app.kubernetes.io/name: headscale
 data:
-  # Minimal headscale config for single-tenant Mac-mini self-host.
-  # Operator overrides at-rest by re-running `sycoadm tenant up` with new values.
   config.yaml: |
     server_url: {{ $serverUrl | quote }}
     listen_addr: 0.0.0.0:{{ $listenPort }}
@@ -31,9 +27,6 @@ data:
     prefixes:
       v4: 100.64.0.0/10
       v6: fd7a:115c:a1e0::/48
-    # The chart uses Tailscale's public DERP relays. They're free and require
-    # no embedded DERP server (which would need its own TLS + port-forward).
-    # Fine for a single-operator deployment; revisit at scale.
     derp:
       server:
         enabled: false
@@ -46,11 +39,6 @@ data:
       sqlite:
         path: /var/lib/headscale/db.sqlite
     {{- if $acmeEnabled }}
-    # ACME: headscale auto-fetches a Let's Encrypt cert for `tls_letsencrypt_hostname`
-    # via HTTP-01 challenge on :80. Operator must port-forward router :80 + :443
-    # to this Service's matching ports AND have a DNS A record pointing the
-    # hostname at their public IP. Cert + state persist in /var/lib/headscale/cache
-    # (inside the PVC) so renewal-on-restart works.
     acme_url: https://acme-v02.api.letsencrypt.org/directory
     acme_email: {{ required "headscale.acme.email is required when headscale.acme.enabled=true" $hs.acme.email | quote }}
     tls_letsencrypt_hostname: {{ $acmeHostname | quote }}
@@ -108,8 +96,6 @@ kind: PersistentVolumeClaim
 metadata:
   name: headscale-data
   annotations:
-    # Survive `helm uninstall` — tailnet identity state; losing it forces
-    # every tailnet member to register again.
     helm.sh/resource-policy: keep
   labels:
     {{- include "sycophant.labels" . | nindent 4 }}
@@ -134,8 +120,6 @@ metadata:
     app.kubernetes.io/name: headscale
 spec:
   replicas: 1
-  # SQLite + RWO PVC means at most one writer; rolling updates would
-  # transiently break this. Recreate keeps the contract simple.
   strategy:
     type: Recreate
   selector:
@@ -149,8 +133,6 @@ spec:
         app.kubernetes.io/component: headscale
         app.kubernetes.io/name: headscale
       annotations:
-        # Roll the pod when the headscale settings change so a `helm
-        # upgrade` with new serverUrl / DNS settings actually takes effect.
         sycophant.md/headscale-checksum: {{ include "sycophant.headscale" . | sha256sum }}
     spec:
       automountServiceAccountToken: false
@@ -177,9 +159,6 @@ spec:
             capabilities:
               drop: [ALL]
               {{- if $acmeEnabled }}
-              # Required so non-root (UID 1000) can bind to :80 and :443.
-              # Only granted when ACME is on; otherwise headscale binds :8080
-              # which doesn't need it.
               add: [NET_BIND_SERVICE]
               {{- end }}
           ports:
@@ -194,9 +173,6 @@ spec:
             {{- end }}
             - name: metrics
               containerPort: 9090
-          # `headscale health` is the canonical health check (uses the gRPC
-          # admin socket). Both probes use the same command — they observe
-          # the same running-server invariant from different cadences.
           readinessProbe:
             exec:
               command: ["headscale", "health"]

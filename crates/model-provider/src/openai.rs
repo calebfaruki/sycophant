@@ -41,7 +41,6 @@ pub struct OpenAiProvider {
 
 impl OpenAiProvider {
     pub fn new(base_url: String) -> Self {
-        // See claude.rs for the rationale on http1_only() + timeouts.
         let client = reqwest::Client::builder()
             .http1_only()
             .connect_timeout(Duration::from_secs(10))
@@ -179,8 +178,6 @@ impl LlmProvider for OpenAiProvider {
 
         let url = format!("{}/chat/completions", self.base_url);
         let mut request = self.client.post(&url);
-        // An empty key is a destination that authenticates nobody, not a token.
-        // `Bearer ` with nothing after it is malformed, and a gateway may refuse it.
         if !config.api_key.is_empty() {
             request = request.header("Authorization", format!("Bearer {}", config.api_key));
         }
@@ -285,10 +282,6 @@ fn parse_sse_event(text: &str, seen_tool_indices: &mut HashSet<u64>) -> Vec<Stre
             None => continue,
         };
 
-        // [DONE] is OpenAI's stream-terminator sentinel — no payload, just
-        // skip. The byte stream's natural EOF drives the actual end of
-        // iteration; we don't bail early here because some servers may
-        // pipeline additional metadata after [DONE] in the same SSE event.
         if data == "[DONE]" {
             continue;
         }
@@ -303,10 +296,6 @@ fn parse_sse_event(text: &str, seen_tool_indices: &mut HashSet<u64>) -> Vec<Stre
             None => continue,
         };
 
-        // Always process delta first. Providers like Mistral emit content
-        // (and tool_calls) in the same chunk as `finish_reason: stop`. An
-        // early return on finish_reason — or processing finish_reason before
-        // delta — would drop the trailing payload.
         if let Some(delta) = choice.get("delta") {
             if let Some(content) = delta.get("content").and_then(|c| c.as_str()) {
                 if !content.is_empty() {
@@ -316,10 +305,6 @@ fn parse_sse_event(text: &str, seen_tool_indices: &mut HashSet<u64>) -> Vec<Stre
                 }
             }
 
-            // Reasoning-model thinking. OpenRouter (deepseek-v4-flash) spells it
-            // `reasoning`; DeepSeek-native / vLLM / SGLang use `reasoning_content`.
-            // Without this the whole thinking phase is dropped: no live thinking
-            // panel and no Thinking block in the assembled Complete.
             if let Some(reasoning) = delta
                 .get("reasoning")
                 .and_then(|r| r.as_str())
@@ -387,21 +372,8 @@ fn parse_sse_event(text: &str, seen_tool_indices: &mut HashSet<u64>) -> Vec<Stre
 mod reasoning_model_stream {
     use super::*;
 
-    /// CONTENT-LOSS VALIDATION: a reasoning model (e.g. deepseek-v4-flash via
-    /// OpenRouter) puts its thinking in `delta.reasoning` (or `reasoning_content`)
-    /// with `content` null/empty. `parse_sse_event` handles `content`,
-    /// `tool_calls`, and `finish_reason` but historically NOT `reasoning`, so the
-    /// whole thinking phase yielded zero events and the model's reasoning never
-    /// reached the assembled Complete's Thinking block or the audit log. (This is
-    /// content loss, not a liveness bug — the LLM Job's 10s heartbeat keeps the
-    /// harness's idle gap reset during reasoning silence.)
-    ///
-    /// This test asserts the FIX: a `reasoning` delta surfaces as a
-    /// `ThinkingDelta`, which the downstream turn loop folds into the final
-    /// Complete's thinking block.
     #[test]
     fn reasoning_delta_surfaces_as_progress_event() {
-        // Verbatim shape from OpenRouter/GMICloud for deepseek-v4-flash.
         let sse = r#"data: {"id":"gen-1","object":"chat.completion.chunk","model":"deepseek/deepseek-v4-flash","choices":[{"index":0,"delta":{"content":null,"role":"assistant","reasoning":"The user wants me to"},"finish_reason":null}]}"#;
         let mut seen = HashSet::new();
         let events = parse_sse_event(sse, &mut seen);
@@ -417,9 +389,6 @@ mod reasoning_model_stream {
         );
     }
 
-    /// DeepSeek-native / vLLM / SGLang spell the field `reasoning_content`
-    /// instead of `reasoning`. The alias must cover it or self-hosted reasoning
-    /// models silently lose their whole thinking phase.
     #[test]
     fn reasoning_content_alias_surfaces_as_thinking() {
         let sse = r#"data: {"choices":[{"index":0,"delta":{"content":null,"reasoning_content":"Let me think"},"finish_reason":null}]}"#;
@@ -432,11 +401,6 @@ mod reasoning_model_stream {
         );
     }
 
-    /// Mixed OpenAI-compat proxies emit BOTH keys in one delta with `reasoning`
-    /// JSON-null and the text in `reasoning_content`. A present-but-null
-    /// `reasoning` must NOT shadow the live `reasoning_content` (the `or_else`
-    /// fires on absent-key only, so field selection must be
-    /// `.and_then(as_str).or_else(...)`, not `.or_else(...).and_then(as_str)`).
     #[test]
     fn null_reasoning_does_not_shadow_reasoning_content() {
         let sse = r#"data: {"choices":[{"index":0,"delta":{"content":null,"reasoning":null,"reasoning_content":"still thinking"},"finish_reason":null}]}"#;
@@ -481,7 +445,6 @@ mod openai_body {
         }];
         let (body, clobbers) = build_openai_body(&[], None, &tools, Some(&params), &cfg());
         assert_eq!(clobbers, vec!["tools".to_string()]);
-        // Sycophant's tools (the real ones) overwrite the principal's forged list.
         assert!(
             body.get("tools")
                 .and_then(|v| v.as_array())
@@ -530,8 +493,6 @@ mod openai_api {
         assert_eq!(api[0]["role"], "user");
         assert_eq!(api[0]["content"], "Hello");
 
-        // Multiple text blocks must remain an array (the other arm of the
-        // single-text-block collapse condition).
         let messages = vec![Message {
             role: "user".into(),
             content: vec![text_block("first".into()), text_block("second".into())],
@@ -580,7 +541,6 @@ mod openai_api {
         assert_eq!(tc["id"], "call-1");
         assert_eq!(tc["type"], "function");
         assert_eq!(tc["function"]["name"], "bash");
-        // Empty text omits the content field; non-empty text includes it.
         assert!(api[0].as_object().unwrap().get("content").is_none());
 
         let messages = vec![Message {
@@ -643,9 +603,6 @@ mod openai_api {
 
     #[test]
     fn user_message_with_single_image_block_uses_array_content() {
-        // Only a single text block collapses to string content. A single image
-        // block stays array content; collapsing it would read
-        // api_blocks[0]["text"] on an image and return Null, breaking content.
         let messages = vec![Message {
             role: "user".into(),
             content: vec![image_block("image/png".into(), b"hello".to_vec())],
@@ -669,8 +626,6 @@ mod sse_parsing {
 
     #[test]
     fn multi_data_lines_in_single_sse_event_all_processed() {
-        // Some servers can pipeline multiple data: lines per SSE event. The
-        // parser must process all of them. (Locks in no-early-return shape.)
         let text = "data: {\"id\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"foo\"},\"finish_reason\":null}]}\n\
                     data: {\"id\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"bar\"},\"finish_reason\":\"stop\"}]}\n\
                     data: [DONE]";
@@ -694,10 +649,6 @@ mod sse_parsing {
 
     #[test]
     fn delta_and_finish_reason_in_same_chunk_both_emitted() {
-        // Mistral schema-mode often emits the trailing JSON content AND
-        // `finish_reason: stop` in a single chunk. The parser must emit BOTH
-        // the ContentDelta and the Done event — losing the content truncates
-        // structured outputs and breaks audit/replay.
         let text = r#"data: {"id":"x","choices":[{"index":0,"delta":{"content":"alice\"}"},"finish_reason":"stop"}]}"#;
         let mut seen = HashSet::new();
         let events = parse_sse_event(text, &mut seen);

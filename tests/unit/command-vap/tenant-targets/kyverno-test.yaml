@@ -6,15 +6,15 @@ policies:
   - ../policy.yaml
 resources:
   - commands.yaml
-userinfo: ../operator.yaml
+userinfo: ../sysadmin.yaml
 results:
   - policy: command-provision-tenant
     isValidatingAdmissionPolicy: true
     kind: ConfigMap
     result: pass
     resources:
-      - sycophant-system/provision-tenant-e07ba6258f
-      - sycophant-system/provision-tenant-d5f1e46399
+      - sycophant-system/provision-tenant-6fbeeed656
+      - sycophant-system/provision-tenant-c4600f7cd3
       - sycophant-system/provision-tenant-7c9786dd1b
   - policy: command-provision-tenant
     isValidatingAdmissionPolicy: true

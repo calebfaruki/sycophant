@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Offline: renders the cluster chart with the self-service setting off and on
-# and checks each render. No cluster.
-#
-#   bash tests/unit/self-service/acceptance.sh
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,19 +17,17 @@ render >"$WORK/off.yaml" || {
   summary
   exit 1
 }
-OPERATOR="https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#operator" # editorconfig-checker-disable-line
-OPERATOR_ERR="selfService.operator must be set and start with the IdP"
-OPERATOR_ERR+=" issuer prefix"
+SYSADMIN="https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#sysadmin" # editorconfig-checker-disable-line
+SYSADMIN_ERR="selfService.sysadmin must be set and start with the IdP"
+SYSADMIN_ERR+=" issuer prefix"
 render --set selfService.enabled=true \
-  --set-string "selfService.operator=$OPERATOR" \
+  --set-string "selfService.sysadmin=$SYSADMIN" \
   >"$WORK/on.yaml" || {
   bad setting_on_render "$(helm_err <"$WORK/on.yaml")"
   summary
   exit 1
 }
 
-# Runs the check on stdin against both renders. The check defines
-# problems(docs, mode) and returns what is wrong.
 each_mode() {
   local verdict
   verdict="$(
@@ -54,11 +48,8 @@ PY
   fi
 }
 
-# Parsed documents, not a text search: comments in the default render name
-# some of these objects.
 t_setting_off_renders_no_self_service_object() {
   each_mode setting_off_renders_no_self_service_object <<'PY'
-# Must name every object the setting adds. The off-render check sees only these.
 WANT = {tuple(l.split()) for l in """
 Role tenant-admins
 RoleBinding tenant-admins
@@ -93,12 +84,12 @@ def problems(docs, mode):
 PY
 }
 
-t_operator_fails_render() {
+t_sysadmin_fails_render() {
   local name="$1" out
   shift
   if out="$(render --set selfService.enabled=true "$@")"; then
     bad "$name" "rendered"
-  elif [[ "$out" != *"$OPERATOR_ERR"* ]]; then
+  elif [[ "$out" != *"$SYSADMIN_ERR"* ]]; then
     bad "$name" "failed for another reason: $(helm_err <<<"$out")"
   else
     ok "$name"
@@ -140,9 +131,6 @@ PY
     "a Dex Password's userID must equal its metadata.name"
 }
 
-# Kyverno compiles its own policy kinds when it loads them, so a CEL type
-# error fails here the way it fails at helm upgrade. Native VAPs are left out:
-# kyverno apply compiles those only against a matching resource.
 t_setting_on_kyverno_policies_compile() {
   local errors out
   mkdir -p "$WORK/kyverno-policies"
@@ -285,9 +273,9 @@ PY
 }
 
 t_setting_off_renders_no_self_service_object
-t_operator_fails_render setting_on_without_operator_fails_render
-t_operator_fails_render setting_on_with_unprefixed_operator_fails_render \
-  --set-string "selfService.operator=https://other.example.com/dex#operator"
+t_sysadmin_fails_render setting_on_without_sysadmin_fails_render
+t_sysadmin_fails_render setting_on_with_unprefixed_sysadmin_fails_render \
+  --set-string "selfService.sysadmin=https://other.example.com/dex#sysadmin"
 t_setting_on_maps_one_constant_group
 t_dex_password_id_must_be_its_name
 t_setting_on_kyverno_policies_compile

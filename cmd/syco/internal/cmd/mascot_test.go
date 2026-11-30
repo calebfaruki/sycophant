@@ -1,6 +1,3 @@
-// The tests in this file cover the terminal's image check and the mascot
-// images sent to it.
-
 package cmd
 
 import (
@@ -103,16 +100,12 @@ func TestMascotImagesAreTheSpriteScaledToTheirSizeAtTheBottomCentredAndPaddedToW
 		}
 		return true
 	}
-	// gap is the sprite's clear rows under its feet.
 	gap := 0
 	for y := sb.Max.Y - 1; y >= sb.Min.Y && clearRow(y); y-- {
 		gap++
 	}
 	for _, c := range []struct {
-		name string
-		// feet is how many pixels the sprite stands tall, from its top to
-		// its feet, and lift how many pixels its feet sit above the
-		// image's bottom edge.
+		name       string
 		feet, lift int
 		m          mascot
 	}{

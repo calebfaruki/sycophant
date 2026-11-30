@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Offline acceptance suite for the apiserver auth-config render.
-# Renders the sycophant-cluster chart with `helm template` only. No cluster.
-#
-#   bash tests/unit/oidc-identity-root/acceptance.sh
-#
-# Covers the per-identity trust model:
-# the chart always renders AuthenticationConfiguration off the `idp` contract,
-# maps identity as the issuer-prefixed `sub` only, and guards the reserved
-# `system:` prefix on the raw claim. Exits non-zero and prints every unmet
-# expectation.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,26 +13,12 @@ render() {
     --show-only templates/apiserver-auth-config.yaml "$@" 2>&1
 }
 
-# The whole trust config the per-identity model needs: issuer + audience, no
-# groups. Identity is the prefixed sub; no group claim is mapped or consulted.
 cat >"$WORK/one.yaml" <<'YAML'
 idp:
   issuer: https://idp-a.example.com
   audience: aud-a
 YAML
 
-# The auth config's whole trust shape, from one render of a single issuer:
-# - the issuer carries its audience and an issuer-derived username prefix
-#   (<issuer>#), so the subject namespace is the issuer's own;
-# - claim mapping is username/sub only: no groups, uid or extra mapping;
-# - one claimValidationRules CEL rule rejects the reserved system: prefix on
-#   the RAW sub, and there is no userValidationRules block (a post-prefix rule
-#   would never fire);
-# - the apiserver answers the service-account key set anonymously, and nothing
-#   else: anonymous access is enabled with exactly one condition, path
-#   /openid/v1/jwks;
-# - `sycoadm setup` appends extra issuers to the end of the rendered file, so
-#   `jwt:` must stay the last top-level key.
 t_auth_config_shape() {
   local out
   if ! out="$(render -f "$WORK/one.yaml")"; then

@@ -1,25 +1,9 @@
-//! Resilient wrapper for kube-rs watchers.
-//!
-//! The low-level `kube::runtime::watcher::watcher()` surfaces stream errors
-//! (HTTP 429 "storage is (re)initializing", watch desync, network blips) to
-//! the caller and expects them to manage reconnection. Without that, a single
-//! transient hiccup permanently kills the watcher task — the controller Pod
-//! stays `Available` but its in-memory state goes stale forever.
-//!
-//! `run_watcher_forever` is the canonical fix: loop the watcher closure,
-//! restart on any error or clean return, with exponential backoff capped at
-//! 30s so we don't tight-spin on persistent failures.
-
 use std::future::Future;
 use std::time::Duration;
 
 use tokio::time::sleep;
 use tracing::{error, warn};
 
-/// Loop a watcher closure forever, restarting on any error or clean return.
-/// Backoff doubles each iteration (1s → 2s → 4s → ... cap 30s) and resets
-/// only on the next successful Ok return (since stable watchers should never
-/// return Ok in practice, the cap protects against persistent-failure spam).
 pub async fn run_watcher_forever<F, Fut, E>(name: &'static str, mut f: F) -> !
 where
     F: FnMut() -> Fut,
@@ -43,9 +27,6 @@ where
     }
 }
 
-/// Spawn `run_watcher_forever` as a tokio task. Caller owns the JoinHandle
-/// (use it for abort on shutdown). The closure typically captures a cloned
-/// `kube::Client` plus per-task state.
 pub fn spawn_watcher_task<F, Fut, E>(name: &'static str, f: F) -> tokio::task::JoinHandle<()>
 where
     F: FnMut() -> Fut + Send + 'static,
@@ -57,13 +38,6 @@ where
     })
 }
 
-/// Spawn a typed ConfigMap watcher via [`spawn_watcher_task`] and block until
-/// its initial sync lands (or 10s elapses). Returns `Ok(())` once the watcher's
-/// `ready_tx` fires, `Err(_)` on timeout so the caller can crash and let the
-/// kubelet restart backoff retry rather than serve an empty table.
-///
-/// `watch_fn` is the per-iteration watch body; it takes owned clones so each
-/// retry starts fresh and no borrow crosses the spawned task boundary.
 pub async fn spawn_and_await_ready<T, F, Fut, E>(
     task_name: &'static str,
     subject: &'static str,
@@ -88,8 +62,6 @@ where
         )
     });
 
-    // `.is_ok()` here drops the borrowed `watch::Ref` before the return, so
-    // `ready_rx` isn't held across the tail expression.
     let synced = tokio::time::timeout(Duration::from_secs(10), ready_rx.wait_for(|&v| v))
         .await
         .is_ok();
@@ -110,10 +82,6 @@ mod tests {
     use std::sync::Arc;
     use tokio::time::Duration as TokioDuration;
 
-    /// The loop must keep running across errors. Under paused time, an
-    /// in-test `sleep` auto-advances the virtual clock, firing the helper's
-    /// pending backoff sleeps in order so the spawned task processes
-    /// multiple iterations.
     #[tokio::test(start_paused = true)]
     async fn run_watcher_forever_restarts_on_error() {
         let calls = Arc::new(AtomicU64::new(0));
@@ -130,8 +98,6 @@ mod tests {
             .await
         });
 
-        // 30s of virtual time covers 1 + 2 + 4 + 8 + 16 = 31s of backoff,
-        // enough for 5+ restarts (each iteration: f() then sleep).
         tokio::time::sleep(TokioDuration::from_secs(30)).await;
 
         task.abort();
@@ -142,8 +108,6 @@ mod tests {
         );
     }
 
-    /// Clean Ok returns should ALSO restart — watchers aren't expected to
-    /// return Ok, but if they do (e.g., stream EOF), we want to reconnect.
     #[tokio::test(start_paused = true)]
     async fn run_watcher_forever_restarts_on_ok() {
         let calls = Arc::new(AtomicU64::new(0));
@@ -170,9 +134,6 @@ mod tests {
         );
     }
 
-    /// The `spawn_watcher_task` wrapper must drive the underlying loop —
-    /// catches a regression where the helper accidentally calls f() once
-    /// and exits.
     #[tokio::test(start_paused = true)]
     async fn spawn_watcher_task_drives_loop() {
         let calls = Arc::new(AtomicU64::new(0));

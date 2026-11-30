@@ -1,13 +1,3 @@
-//! The pod pings the harness on its own. When the harness stops answering, the
-//! pod stops the work of its calls well within 40 seconds of the last ping
-//! answer it got, even while a command is busy printing.
-//!
-//! The real pod binary is started, so this test needs the pod's fixed port free
-//! on this machine. A proxy sits between the harness side of the test and the
-//! pod. It forwards bytes both ways until it has passed one ping answer from
-//! the harness side, then goes silent in both directions without closing either
-//! socket, the way a frozen or vanished harness looks to the pod.
-
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -25,10 +15,8 @@ use toolset_proto::{RunToolCommand, ToolCallAssignment};
 mod common;
 use common::{alive, KillOnDrop};
 
-/// The port the pod binary serves on.
 const POD_PORT: u16 = 9090;
 
-/// Kills the pod binary when the test ends.
 struct PodProcess(std::process::Child);
 
 impl Drop for PodProcess {
@@ -38,7 +26,6 @@ impl Drop for PodProcess {
     }
 }
 
-/// Finds HTTP/2 ping answers in the bytes the harness side sends.
 struct PingAnswerScanner {
     preface_left: usize,
     buf: Vec<u8>,
@@ -46,14 +33,12 @@ struct PingAnswerScanner {
 
 impl PingAnswerScanner {
     fn new() -> Self {
-        // The client connection preface comes before the first frame.
         Self {
             preface_left: 24,
             buf: Vec::new(),
         }
     }
 
-    /// Feed bytes; returns whether a PING frame with the ACK flag completed.
     fn feed(&mut self, bytes: &[u8]) -> bool {
         self.buf.extend_from_slice(bytes);
         let skip = self.preface_left.min(self.buf.len());
@@ -77,9 +62,6 @@ impl PingAnswerScanner {
     }
 }
 
-/// Accept one connection and relay it to `pod`. Reports the moment it passed
-/// the first ping answer from the harness side, then stops relaying both ways
-/// while keeping both sockets open.
 async fn freezing_proxy(
     listener: TcpListener,
     pod: SocketAddr,
@@ -112,7 +94,6 @@ async fn freezing_proxy(
                 break;
             }
         }
-        // Hold both halves open and silent.
         let _keep = (harness_rd, pod_wr);
         std::future::pending::<()>().await;
     });
@@ -138,9 +119,6 @@ async fn freezing_proxy(
     });
 }
 
-/// The pod runs a Shell call that prints without end. After the harness side
-/// has answered at least one of the pod's pings it goes silent. The pod must
-/// stop the command within 40 seconds of that last answer.
 #[tokio::test]
 async fn a_silent_harness_stops_the_pods_calls_within_40s_of_the_last_ping_answer() {
     let mut pod = PodProcess(

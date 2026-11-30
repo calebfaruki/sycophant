@@ -1,12 +1,3 @@
-{{- /*
-The tenant lifecycle: provision (Namespace, quota, installer and its grant)
-and suspend.
-*/}}
-{{- /*
-Fires only on suspend commands inside a tenant namespace. Without the
-namespace bound a suspend command in sycophant-system would scale the system
-Deployments to zero.
-*/}}
 {{- define "sycophant.suspendCommandMatch" -}}
 matchConstraints:
   namespaceSelector:
@@ -24,17 +15,6 @@ matchConstraints:
       resourceNames: ["{{ include "sycophant.suspendCommandName" . }}"]
 {{- end -}}
 {{- if include "sycophant.renderKyverno" . }}
-# Provision reactor. Fires on tenant provision commands in sycophant-system. It
-# materializes the tenant Namespace, a nested ResourceQuota sized from the
-# provision command's capacity, and a LimitRange, under Kyverno's own
-# ServiceAccount rights, and generates nothing else. The Namespace is
-# tenant-<data.tenant>, the tenant hash; it records the chosen name
-# (sycophant.md/target) and the owner, which sycoadm finds the tenant by. The
-# quota rejects a container that sets no memory, so the LimitRange gives one a
-# 64Mi request and a 256Mi limit. The generated Namespace carries the
-# part-of=sycophant-tenant label, which chains into the relay tokenreview and
-# pod-VAP bindings the tenant-rolebinding-generator policy produces, and the
-# restricted Pod Security labels the tenant-namespace-psa-required VAP demands.
 apiVersion: policies.kyverno.io/v1
 kind: GeneratingPolicy
 metadata:
@@ -108,12 +88,6 @@ spec:
 ---
 {{ include "sycophant.provisionInstaller" (dict "ctx" $ "kind" "tenant") }}
 ---
-# Suspend scales the tenant namespace's Deployments to zero. A second policy
-# sets the cleanup label on the namespace. Two policies because a CEL mutating
-# policy resolves one set of targets. Gates are target match conditions,
-# because as trigger conditions they would move the policy into Kyverno's
-# per-policy webhook and admit the suspend command twice. Targets resolve off
-# the trigger's own namespace, which bounds a suspend command to its tenant.
 apiVersion: policies.kyverno.io/v1
 kind: MutatingPolicy
 metadata:
@@ -125,7 +99,6 @@ spec:
   evaluation:
     mutateExisting:
       enabled: true
-    # Defaults true, which suppresses mutateExisting entirely.
     skipBackgroundRequests: false
   {{- include "sycophant.suspendCommandMatch" . | nindent 2 }}
   targetMatchConstraints:
@@ -148,12 +121,9 @@ spec:
   evaluation:
     mutateExisting:
       enabled: true
-    # See above.
     skipBackgroundRequests: false
   {{- include "sycophant.suspendCommandMatch" . | nindent 2 }}
   variables:
-    # Keepalive is in days. The label is a whole-second UTC time in Kyverno's
-    # label-safe layout 2006-01-02T150405Z.
     - name: ttl
       expression: >-
         string(timestamp(int(time.now()) + int(request.object.data["keepalive"]) * 86400)).replace(":", "")

@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Kill leftover sycophant test processes from prior e2e / quickstart runs.
-# Idempotent. Safe to run manually after a session that exited uncleanly.
-#
-# Targets:
-#   - Leaked cargo test binaries (`target/{debug,release}/deps/*`).
-#   - kubectl port-forward processes against sycophant components.
-#   - Bash `while true` respawn loops wrapping those port-forwards.
-#
-# Always exits 0 — orphan absence is not an error.
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -15,8 +6,6 @@ readonly REPO_ROOT
 SELF_PID=$$
 readonly SELF_PID
 
-# Order matters: kill wrappers BEFORE kubectl children so the wrapper
-# doesn't respawn the child mid-sweep.
 patterns=(
   "while true.*kubectl.*port-forward.*(headscale|hello-world)"
   "kubectl.*port-forward.*(headscale|hello-world)"
@@ -28,7 +17,6 @@ found=0
 sweep() {
   local sig=$1
   for pat in "${patterns[@]}"; do
-    # pgrep -f returns full-command-line matches; exclude ourselves.
     while read -r pid; do
       [ -z "$pid" ] && continue
       [ "$pid" = "$SELF_PID" ] && continue
@@ -46,7 +34,7 @@ sweep() {
 sweep TERM
 if [ "$found" = "1" ]; then
   sleep 1
-  sweep KILL # anything still alive after grace period
+  sweep KILL
 fi
 
 exit 0

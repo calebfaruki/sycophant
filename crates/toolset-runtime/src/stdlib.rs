@@ -4,9 +4,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::execute::CommandResult;
 
-// `BUILTIN_NAMES` is generated from images/toolset/tools.yaml at build time
-// (build.rs) so the runtime's builtin set and the stdlib image's tool label
-// cannot drift.
 include!(concat!(env!("OUT_DIR"), "/builtin_names.rs"));
 
 pub const DEFAULT_MAX_OUTPUT_CHARS: usize = 30_000;
@@ -19,12 +16,6 @@ const SEARCH_MAX_PAGE: usize = 1000;
 const SEARCH_DEFAULT_LIMIT: usize = 50;
 const SEARCH_MAX_COUNT_PER_FILE: &str = "100";
 
-/// Dispatch an in-process builtin. Returns a `CommandResult` whose stdout the
-/// runtime parses for image markers exactly as it does a toolset-dispatch
-/// script's — so a builtin returns an image the same way: write the bytes to a
-/// scratch file under `parts::IMAGE_ROOT` and emit a `parts` image-marker line
-/// on stdout (`\x1fTOOLSET-IMAGE\x1f{media_type}\x1f{path}`). Un-marked stdout
-/// stays a text part.
 pub async fn dispatch_builtin(
     name: &str,
     args: &HashMap<String, String>,
@@ -84,9 +75,6 @@ fn parse_optional_usize(args: &HashMap<String, String>, key: &str, default: usiz
         .unwrap_or(default)
 }
 
-/// Reject files larger than `READ_FILE_CAP_BYTES` before we attempt to slurp
-/// them into memory. Shared by `Read` and `Edit` so both hold the same OOM
-/// boundary.
 async fn check_size_cap(path: &str) -> Result<(), CommandResult> {
     match tokio::fs::metadata(path).await {
         Ok(meta) => {
@@ -235,9 +223,6 @@ async fn execute_edit(args: &HashMap<String, String>) -> CommandResult {
     }
 }
 
-/// Local discriminant for the `Search` tool's two modes. Kept private to
-/// `execute_search` so the public arg surface stays string-based for the
-/// toolset dispatch protocol.
 #[derive(Clone, Copy)]
 enum SearchTarget {
     Content,
@@ -287,9 +272,6 @@ async fn execute_search(
         cmd.arg("--glob").arg(g);
     }
 
-    // `--` ends ripgrep's flag parsing so an LLM-supplied pattern or path
-    // beginning with `-` (e.g. `-A50`, `--type-add=…`) is treated as a
-    // positional argument, not a flag.
     match target {
         SearchTarget::Files => {
             cmd.arg("--files").arg("--").arg(path);
@@ -303,8 +285,6 @@ async fn execute_search(
     match crate::execute::run_supervised_child(cmd, cancel, None).await {
         Ok(output) => {
             let exit = output.exit_code;
-            // ripgrep exit 1 = "no matches" (content) or "no files" (--files);
-            // exit 2+ = real error. Both modes treat 1 as success-empty.
             if exit == 1 {
                 return ok_result(String::new());
             }
@@ -355,9 +335,6 @@ fn truncate_middle(output: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
 
-    /// Test shim: the builtins that don't spawn a process ignore the cancel
-    /// token, so these tests drive `dispatch_builtin` through a never-fired
-    /// token. Shadows the 5-arg production fn for the 4-arg call sites below.
     async fn dispatch_builtin(
         name: &str,
         args: &HashMap<String, String>,
@@ -380,8 +357,6 @@ mod tests {
             .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect()
     }
-
-    // ---- Shell ----
 
     #[tokio::test]
     async fn shell_echo_succeeds() {
@@ -463,18 +438,12 @@ mod tests {
             30_000,
         )
         .await;
-        // Timeout returns the same -1 sentinel as a signal-killed process so
-        // downstream callers route both as "abnormal exit" without branching
-        // on positive vs negative codes.
         assert_eq!(r.exit_code, -1);
         assert!(r.stderr.contains("timed out"));
     }
 
     #[tokio::test]
     async fn shell_timeout_zero_runs_at_floor_not_instant_kill() {
-        // A model-supplied timeout of 0 must not instant-kill the command. The
-        // request is clamped up to the floor, so a quick command completes
-        // instead of returning the timeout sentinel.
         let r = dispatch_builtin(
             "Shell",
             &args(&[("command", "echo ok"), ("timeout", "0")]),
@@ -486,8 +455,6 @@ mod tests {
         assert!(r.stdout.contains("ok"));
         assert!(!r.stderr.contains("timed out"));
     }
-
-    // ---- Read ----
 
     #[tokio::test]
     async fn read_line_numbers_output() {
@@ -556,12 +523,9 @@ mod tests {
         assert!(r.stdout.is_empty());
     }
 
-    // ---- Write ----
-
     #[tokio::test]
     async fn write_creates_file() {
         let dir = tempfile::tempdir().unwrap();
-        // A nested path: missing parent directories are created.
         let path = dir.path().join("a/b/c/out.txt");
         let r = dispatch_builtin(
             "Write",
@@ -574,8 +538,6 @@ mod tests {
         assert!(r.stdout.contains("wrote 5 bytes"));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello");
     }
-
-    // ---- Edit ----
 
     #[tokio::test]
     async fn edit_replaces_unique_anchor() {
@@ -677,8 +639,6 @@ mod tests {
 
     #[tokio::test]
     async fn edit_oversized_file_is_error_no_read() {
-        // Pins the file-size cap. Mirrors Read's cap so an LLM pointed
-        // at a multi-MB file cannot OOM the runtime via Edit.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("big.txt");
         let oversized = "x".repeat(READ_FILE_CAP_BYTES as usize + 1);
@@ -696,11 +656,8 @@ mod tests {
         .await;
         assert_ne!(r.exit_code, 0);
         assert!(r.stderr.contains("too large"));
-        // File unchanged.
         assert_eq!(std::fs::read_to_string(&path).unwrap(), oversized);
     }
-
-    // ---- Search ----
 
     #[tokio::test]
     async fn search_files_empty_pattern_lists_all() {
@@ -789,12 +746,6 @@ mod tests {
 
     #[tokio::test]
     async fn search_content_post_filter_does_not_apply_to_content_mode() {
-        // Discriminates the `&&` guard on the post-filter. With `||`, the
-        // filter would run in content mode and strip lines whose basename
-        // (including the `:line:content` suffix ripgrep emits) doesn't
-        // contain the literal pattern. A regex like `b.t` matching `bat`
-        // is a clean discriminator: ripgrep returns the match, but the
-        // literal substring `b.t` is absent from `<file>:1:bat`.
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "bat").unwrap();
         let r = dispatch_builtin(
@@ -889,9 +840,6 @@ mod tests {
 
     #[tokio::test]
     async fn search_content_empty_pattern_is_error() {
-        // Content mode with empty pattern would otherwise pass `""` to
-        // ripgrep and match every line of every file. Symmetric guard to
-        // the files-mode "empty lists all" semantic.
         let r = dispatch_builtin(
             "Search",
             &args(&[("target", "content"), ("pattern", "")]),
@@ -905,9 +853,6 @@ mod tests {
 
     #[tokio::test]
     async fn search_content_pattern_starting_with_dash_treated_as_literal() {
-        // Without the `--` end-of-options separator, ripgrep parses
-        // `--help` as a flag and dumps usage to stdout. With `--`, the
-        // pattern is matched literally as a regex.
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("t.txt"), "use --help to see usage").unwrap();
         let r = dispatch_builtin(
@@ -922,15 +867,12 @@ mod tests {
         )
         .await;
         assert_eq!(r.exit_code, 0);
-        // Help text begins with "Usage:" / "USAGE:"; flag-parse would emit it.
         assert!(!r.stdout.to_lowercase().contains("usage:"));
         assert!(r.stdout.contains("--help"));
     }
 
     #[tokio::test]
     async fn search_files_path_starting_with_dash_not_interpreted_as_flag() {
-        // A directory whose name starts with `-` would be parsed as a
-        // flag without the `--` separator.
         let parent = tempfile::tempdir().unwrap();
         let dash_dir = parent.path().join("-A50");
         std::fs::create_dir(&dash_dir).unwrap();
@@ -950,16 +892,12 @@ mod tests {
         assert!(r.stdout.contains("inside.txt"));
     }
 
-    // ---- Dispatch ----
-
     #[tokio::test]
     async fn unknown_builtin_is_error() {
         let r = dispatch_builtin("bogus", &args(&[]), "/tmp", 30_000).await;
         assert_ne!(r.exit_code, 0);
         assert!(r.stderr.contains("unknown builtin"));
     }
-
-    // ---- truncate_middle ----
 
     #[test]
     fn truncate_short_string_unchanged() {

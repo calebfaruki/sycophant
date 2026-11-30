@@ -1,5 +1,3 @@
-//! The harness is the sole author of its agent's conversation.
-
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -11,28 +9,19 @@ use crate::conversation::{cut_torn_tail, ConversationLog, LocalFsStore, CONVERSA
 use crate::execution_log::{ExecutionLogWriter, LocalFsExecutionLog, EXECUTION_LOG_FILENAME};
 use crate::queue::{Inbox, MessageQueue};
 
-/// The end entry boot writes for a tool call the log left open.
 const RESTART_TEXT: &str =
     "The agent restarted while this was running. It may or may not have finished.";
 
 pub(crate) struct AgentState {
     log: RwLock<ConversationLog>,
     exec_log: Arc<dyn ExecutionLogWriter>,
-    /// The turn slot. The message loop holds it for a whole turn; clear and
-    /// compact hold it while they run, so neither splits one turn and a
-    /// queued item waits until the clear or compact is done.
     slot: Mutex<()>,
     running: std::sync::Mutex<Option<CancellationToken>>,
     queue: MessageQueue,
-    /// A sub-agent's messages. Empty in an agent.
     inbox: Inbox,
 }
 
 impl AgentState {
-    /// Boot: cut a torn last line off `<root>/conversation.log` and
-    /// `<root>/execution.json`, then build the in-memory window from
-    /// `conversation.log` alone; archives are never loaded into the context.
-    /// Every tool call the previous run left open gets a restart entry.
     pub(crate) async fn open(root: PathBuf, archives: u32) -> Result<Self, String> {
         for name in [CONVERSATION_FILENAME, EXECUTION_LOG_FILENAME] {
             cut_torn_tail(root.join(name)).await?;
@@ -55,8 +44,6 @@ impl AgentState {
         &self.log
     }
 
-    /// After a restart, a non-empty log gets one user entry naming the
-    /// sub-agents' harnesses still alive at `paths`.
     pub(crate) async fn note_restart(&self, paths: &[String]) -> Result<(), String> {
         let mut log = self.log.write().await;
         if log.is_empty() {
@@ -86,8 +73,6 @@ impl AgentState {
         self.exec_log.clone()
     }
 
-    /// Replace the execution log with `writer`, for a test that inspects or
-    /// gates every append.
     #[cfg(test)]
     pub(crate) fn with_execution_log(mut self, writer: Arc<dyn ExecutionLogWriter>) -> Self {
         self.exec_log = writer;
@@ -102,21 +87,16 @@ impl AgentState {
         &self.inbox
     }
 
-    /// Waiters are served in arrival order (tokio's `Mutex` is fair).
     pub(crate) async fn acquire_turn_slot(&self) -> MutexGuard<'_, ()> {
         self.slot.lock().await
     }
 
-    /// Register a fresh cancellation token for the starting turn and return a
-    /// clone for the turn loop to race against.
     pub(crate) fn register_turn(&self) -> CancellationToken {
         let token = CancellationToken::new();
         *self.running.lock().expect("running-turn lock poisoned") = Some(token.clone());
         token
     }
 
-    /// Drop the running turn's token once the turn ends, so a later `cancel`
-    /// while idle reports no turn.
     pub(crate) fn end_turn(&self) {
         self.running
             .lock()
@@ -124,7 +104,6 @@ impl AgentState {
             .take();
     }
 
-    /// Fire the running turn's cancellation token.
     pub(crate) fn cancel(&self) -> bool {
         match self
             .running
@@ -168,11 +147,6 @@ mod tests {
         );
     }
 
-    // At startup a last line with no closing newline (a write cut short) is
-    // cut off conversation.log and execution.json before the window is
-    // built: each file keeps only its whole lines, and the window holds the
-    // conversation's entries. A file that is empty or ends in a newline is
-    // left byte-equal, and a missing file is not created.
     #[tokio::test]
     async fn open_cuts_a_torn_last_line_before_building_the_window() {
         use std::fs;
@@ -181,7 +155,6 @@ mod tests {
         let torn: &[u8] = b"{\"role\":\"user\",\"con";
         let good_then_torn = [good.as_slice(), torn].concat();
 
-        // (file before, file after, window entries)
         let cases: [(&[u8], &[u8], usize); 5] = [
             (&good_then_torn, &good, 1),
             (torn, b"", 0),
@@ -225,11 +198,6 @@ mod tests {
         }
     }
 
-    // At startup every tool call in conversation.log with no end entry gets one
-    // restart entry, in call order, on disk by the time open returns. Here one
-    // call finished, one was waiting for the user's approval and one was
-    // running when the harness died. A second open finds nothing open and adds
-    // nothing, so each call ends with exactly one entry.
     #[tokio::test]
     async fn open_writes_one_restart_entry_per_open_call_and_none_on_a_second_open() {
         use crate::conversation::{parse_ndjson, AssistantAttribution, LogEntry};

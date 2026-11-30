@@ -1,14 +1,7 @@
 use model_provider::{Format, ProviderConfig};
 
-/// Default provider-credential target. The harness stages the provider Secret
-/// here and sets `INFERENCE_API_KEY_FILE` to the same path; a job that names no
-/// secret leaves the file absent, which reads as an empty credential.
 const DEFAULT_API_KEY_FILE: &str = "/run/secrets/provider/credential";
 
-/// Read the provider wire coordinates the harness stamped into the inference
-/// job's env (`INFERENCE_BASE_URL`/`INFERENCE_FORMAT`/`INFERENCE_MODEL`) and the
-/// staged credential (`INFERENCE_API_KEY_FILE`). Fail-closed: a missing or
-/// unparseable coordinate fails the pod naming the variable to fix.
 pub(crate) fn load_config() -> Result<(Format, String, ProviderConfig), String> {
     let format_str = std::env::var("INFERENCE_FORMAT")
         .map_err(|_| "INFERENCE_FORMAT must be set".to_string())?;
@@ -22,7 +15,6 @@ pub(crate) fn load_config() -> Result<(Format, String, ProviderConfig), String> 
 
     let api_key_file = std::env::var("INFERENCE_API_KEY_FILE")
         .unwrap_or_else(|_| DEFAULT_API_KEY_FILE.to_string());
-    // Absent means the model config declared no secret; blank means a broken one.
     let api_key = match std::fs::read_to_string(&api_key_file) {
         Ok(contents) => match contents.trim() {
             "" => return Err(format!("provider credential {api_key_file} is empty")),
@@ -107,12 +99,11 @@ mod tests {
         };
         assert!(
             err.contains(key_path.to_str().unwrap()),
-            "the error names the path an operator must fix, got: {err}"
+            "the error names the path a sysadmin must fix, got: {err}"
         );
         clear_env();
     }
 
-    // A directory, not a mode-000 file: CI running as root would read that.
     #[test]
     fn load_config_unreadable_api_key_file_errors() {
         let _guard = ENV_LOCK.lock().unwrap();
@@ -125,7 +116,7 @@ mod tests {
         };
         assert!(
             err.contains(tmp.path().to_str().unwrap()),
-            "the error names the path an operator must fix, got: {err}"
+            "the error names the path a sysadmin must fix, got: {err}"
         );
         clear_env();
     }
@@ -138,7 +129,6 @@ mod tests {
         std::env::set_var("INFERENCE_BASE_URL", "http://x");
         assert!(load_config().is_err());
 
-        // An unknown format errors the same way as a missing one.
         std::env::set_var("INFERENCE_FORMAT", "banana");
         std::env::set_var("INFERENCE_MODEL", "m");
         std::env::set_var("INFERENCE_BASE_URL", "http://x");

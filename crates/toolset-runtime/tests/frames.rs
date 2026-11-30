@@ -1,11 +1,3 @@
-//! The runtime turns a tool call's captured output into typed frames.
-//!
-//! The captured stdout/stderr become an ordered sequence of typed frames —
-//! stdout / stderr / image, terminated by one ToolComplete — rather than a
-//! single buffered result. Image markers are assembled toolset-side into image
-//! frames; stdout and stderr each ride their own frame kind; every text frame is
-//! scrubbed before it leaves the toolset.
-
 use proto_common::tool_result_frame::Frame;
 use proto_common::ToolOutcome;
 use shared::scrub::ScrubSet;
@@ -17,7 +9,6 @@ fn no_scrub() -> ScrubSet {
     ScrubSet::from_env_var("__UNSET_FRAMES_TEST_SCRUB__")
 }
 
-/// The image-marker line grammar the toolset emits on stdout.
 fn marker(media_type: &str, path: &str) -> String {
     format!("{US}TOOLSET-IMAGE{US}{media_type}{US}{path}")
 }
@@ -46,9 +37,6 @@ fn stderr_text(vars: &[&Frame]) -> String {
         .join("\n")
 }
 
-// A tool call's output streams as an ordered sequence of TYPED frames — stdout
-// and stderr on distinct frame kinds — terminating in one ToolComplete, not a
-// single buffered result.
 #[test]
 fn tool_output_streams_as_ordered_typed_frames_ending_in_tool_complete() {
     let root = tempfile::tempdir().unwrap();
@@ -90,8 +78,6 @@ fn tool_output_streams_as_ordered_typed_frames_ending_in_tool_complete() {
     }
 }
 
-// An image result is assembled toolset-side and emitted as an image frame, not
-// sent as raw bytes on a text frame. The scratch file is consumed.
 #[test]
 fn an_image_marker_becomes_a_toolset_side_image_frame_and_consumes_the_scratch_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -117,7 +103,6 @@ fn an_image_marker_becomes_a_toolset_side_image_frame_and_consumes_the_scratch_f
         "the assembled image bytes ride the frame"
     );
 
-    // No raw image bytes leak onto a stdout text frame.
     assert!(
         !stdout_text(&vars).contains("TOOLSET-IMAGE"),
         "the marker line is consumed into an image frame, not echoed as stdout text"
@@ -128,9 +113,6 @@ fn an_image_marker_becomes_a_toolset_side_image_frame_and_consumes_the_scratch_f
     );
 }
 
-// A marker naming a file outside the image root, by any route, yields an
-// "image result unavailable" text frame and leaves the file untouched: a marker
-// in planted text cannot make the runtime ship a credential file as an image.
 #[test]
 fn an_image_marker_outside_the_image_root_is_refused_and_leaves_the_file() {
     let base = tempfile::tempdir().unwrap();
@@ -189,9 +171,6 @@ fn an_image_marker_outside_the_image_root_is_refused_and_leaves_the_file() {
     );
 }
 
-// A marker naming a named pipe inside the image root is refused without
-// opening it: reading a pipe blocks until a writer appears, which would hang
-// the call where no cancel or timeout can reach it.
 #[test]
 fn an_image_marker_naming_a_pipe_is_refused_without_blocking() {
     let root = tempfile::tempdir().unwrap();
@@ -211,7 +190,6 @@ fn an_image_marker_naming_a_pipe_is_refused_without_blocking() {
     let frames = match rx.recv_timeout(std::time::Duration::from_secs(5)) {
         Ok(frames) => frames,
         Err(_) => {
-            // Release the blocked reader so the test process can exit.
             let _ = std::fs::OpenOptions::new().write(true).open(&pipe);
             panic!("the runtime blocked reading a named pipe");
         }
@@ -221,9 +199,6 @@ fn an_image_marker_naming_a_pipe_is_refused_without_blocking() {
     assert!(stdout_text(&vars).contains("image result unavailable"));
 }
 
-// stdout and stderr frames are scrubbed of secret values before they cross the
-// gRPC boundary, so neither the model-facing result nor the execution log ever
-// holds an unscrubbed secret.
 #[test]
 fn stdout_and_stderr_frames_are_scrubbed_before_leaving_the_toolset() {
     let scrub = ScrubSet::from_secrets(&[("Tok", "hunter2-secret-token")]);

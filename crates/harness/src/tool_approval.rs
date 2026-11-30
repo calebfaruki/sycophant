@@ -1,8 +1,3 @@
-//! Puts a model tool call to the user through the relay before it runs.
-//!
-//! The call runs only on an explicit `{"approved": true}`. Every other answer,
-//! and a missing relay, refuses it.
-
 use proto_common::{text_block, CallToolResponse};
 use tokio_util::sync::CancellationToken;
 
@@ -18,15 +13,11 @@ const DENIED: &str = "The user denied this tool call. Do not retry it. Wait for 
 const NO_ANSWER: &str = "The user did not answer in time. This tool call was denied. \
                          Do not retry it. Wait for the user.";
 
-/// The user's answer to one approval request.
 pub(crate) enum Approval {
     Approved,
-    /// The call must not run; this is its tool result.
     Refused(CallToolResponse),
 }
 
-/// Ask the user to approve calling `tool` with `input_json`, waiting until the
-/// user answers, the relay gives up, or `cancel` fires.
 pub(crate) async fn ask(
     relay: Option<&mut dyn RelayRpc>,
     tool: &str,
@@ -62,7 +53,6 @@ pub(crate) async fn ask(
     })
 }
 
-/// Only a JSON object whose `approved` is the boolean `true` approves.
 fn is_approval(result_json: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(result_json)
         .ok()

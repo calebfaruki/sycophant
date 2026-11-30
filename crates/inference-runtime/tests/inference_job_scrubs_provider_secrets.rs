@@ -1,18 +1,3 @@
-//! The inference-runtime pod mounts the provider credential, so it must redact
-//! that secret from every `TurnEvent` it streams back to the (semi-adversarial)
-//! harness — the same per-frame scrub the tool job applies to its result
-//! frames. This drives a provider that emits its own key in a content delta
-//! (the prompt-injection shape) and asserts the streamed frames carry the
-//! redaction tag, not the plaintext key.
-//!
-//! It also pins the harness-dialed serve path: the pod is a gRPC SERVER, the
-//! harness dials it and sends the assignment as the first `RunInferenceCommand`
-//! on a held `InferenceJob.Run` stream, and the pod runs the model call and
-//! streams the `TurnEvent`s back on the same connection. No `ToolsetController`
-//! server exists here, so a runtime that dialed out for its assignment could
-//! never complete. The exact `TurnComplete` text proves the provider ran and
-//! the terminal frame was assembled (and scrubbed).
-
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,9 +17,6 @@ use toolset_proto::{turn_event, RunInferenceCommand, TurnAssignment};
 
 const SECRET: &str = "sk-provider-live-key-abc123";
 
-/// A provider that emits the mounted credential inside a content delta, then a
-/// terminal `Done`. Stands in for a prompt-injected model made to echo its own
-/// key, or a provider error carrying it.
 struct LeakingProvider;
 
 #[async_trait]
@@ -66,9 +48,6 @@ impl LlmProvider for LeakingProvider {
 #[tokio::test]
 #[serial]
 async fn the_pod_serves_a_turn_and_scrubs_the_provider_secret_from_it() {
-    // Arm the service's scrub set with the provider credential BEFORE the
-    // service is constructed — it reads the registry at construction, exactly
-    // as the pod does. Both env vars are removed once the set is built.
     std::env::set_var("INFERENCE_SCRUB_TEST_SECRET", SECRET);
     std::env::set_var(
         "TOOLSET_SCRUB_SECRETS",

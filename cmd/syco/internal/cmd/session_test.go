@@ -11,7 +11,6 @@ import (
 	"time"
 )
 
-// runPrinting runs `syco args...` and returns what it printed.
 func runPrinting(t *testing.T, args ...string) string {
 	t.Helper()
 	var out bytes.Buffer

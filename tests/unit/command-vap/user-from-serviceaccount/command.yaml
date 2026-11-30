@@ -1,5 +1,3 @@
-# The same valid user command, written by a standing ServiceAccount
-# credential instead of an issuer-prefixed identity, must be denied.
 apiVersion: v1
 kind: ConfigMap
 metadata:

@@ -1,11 +1,3 @@
-{{- /*
-One Deployment plus one ClusterIP Service for a local model: the tenant's own
-in-cluster model server, from the provision command's `server.*` keys. The pod
-carries `component: inference`, which the gVisor mutate does not match, so it
-lands on the kubelet's default runtime and shares one page-cache copy of the
-weights per node. The container and Service serve on
-`sycophant.inferenceLocalPort`; the provision command declares no port.
-*/}}
 {{- $m := .Values.command }}
 {{- if hasKey $m "server.image" }}
 {{- $key := .Values.name }}
@@ -40,8 +32,6 @@ metadata:
     app.kubernetes.io/name: {{ $key }}
 spec:
   replicas: 1
-  # Recreate (not RollingUpdate): a second replica loads a second
-  # multi-gigabyte copy of the weights before the first is torn down.
   strategy:
     type: Recreate
   selector:
@@ -73,10 +63,6 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       {{- if ne $delivery "mount" }}
-      # The kubelet pulls the weight image; this init container is that same
-      # image run as an exec so its baked GGUF lands in the emptyDir the server
-      # mounts. scratch has no shell, so the copy is exec-form /busybox cp with
-      # no interpolation of the operator's path.
       initContainers:
         - name: weights-copy
           image: {{ $weights | quote }}
@@ -111,16 +97,10 @@ spec:
             - -n
             - {{ index $m "server.outputCap" | default 4096 | quote }}
             {{- if hasKey $m "server.temp" }}
-            # Sampling temperature. 0 is greedy (argmax), so the model reproduces
-            # tool output verbatim instead of rewording it. hasKey (not truthiness)
-            # because 0 is a falsy value that must still render the flag.
             - --temp
             - {{ index $m "server.temp" | quote }}
             {{- end }}
             {{- if hasKey $m "server.thinking" }}
-            # Turns the model's built-in thinking on or off. llama.cpp takes
-            # "true"/"false" as is. Unset, llama.cpp thinks whenever the chat
-            # template supports it, even for a model whose default is not to.
             - --reasoning
             - {{ index $m "server.thinking" | quote }}
             {{- end }}
@@ -129,8 +109,6 @@ spec:
             - --no-context-shift
             - --no-webui
             - --no-slots
-            # Render the model's Jinja chat template so OpenAI tool calls work;
-            # without it the server drops the tools array and never emits tool_calls.
             - --jinja
             {{- if $chatTemplate }}
             - --chat-template-file
@@ -146,8 +124,6 @@ spec:
               cpu: {{ index $m "server.cpu" | default 4 | quote }}
           volumeMounts:
             {{- if eq $delivery "mount" }}
-            # The kubelet mounts the weight image read-only; subPath places the
-            # single GGUF at the path the engine reads with -m.
             - name: weights
               mountPath: {{ $weightsPath | quote }}
               subPath: {{ $weightsPath | trimPrefix "/" | quote }}
@@ -157,9 +133,6 @@ spec:
               readOnly: true
             {{- end }}
             {{- if $chatTemplate }}
-            # Mounted outside the weights path so the template and weights
-            # volumes never overlap on either delivery mode; subPath is
-            # read-once at boot, not hot-reloaded.
             - name: chat-template
               mountPath: /etc/sycophant/chat-template/template
               subPath: template
@@ -168,10 +141,6 @@ spec:
           ports:
             - name: http
               containerPort: {{ $port }}
-          # /health returns 503 {"message":"Loading model"} while the weights
-          # load and 200 {"status":"ok"} once ready, and is exempt from
-          # --api-key auth. The startupProbe holds liveness off until the load
-          # finishes; readiness gates the Service on the same signal.
           startupProbe:
             httpGet:
               path: /health

@@ -9,9 +9,6 @@ import (
 	commonpb "github.com/sycophant-md/sycophant/cmd/syco/internal/proto/sycophant/common/v1"
 )
 
-// The agent's conversation is shared, so the stream carries other
-// people's turns too. A one-shot prints only its own turn's reply and
-// returns only when its own turn ends.
 func TestOneShotIgnoresAnotherMessagesTurnAndEndsWithItsOwn(t *testing.T) {
 	const (
 		ownID      = "msg-own-oneshot"

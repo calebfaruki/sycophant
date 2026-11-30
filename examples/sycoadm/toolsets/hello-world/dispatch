@@ -1,13 +1,8 @@
 #!/bin/sh
-# Dispatcher for the hello-world demo tools; the stdlib tools come from the
-# toolset:local base image.
 set -eu
 
 case "$1" in
     GetSecret)
-        # The harness lists each Secret given to this toolset and the file it
-        # landed in as TOOLSET_SCRUB_SECRETS=[{"name","file"}]. The value is
-        # returned as-is; the scrubber redacts it on the way back.
         file=$(printf '%s' "${TOOLSET_SCRUB_SECRETS:-[]}" |
             jq -r --arg n "$SECRET_NAME" '.[] | select(.name == $n) | .file' | head -n 1)
         if [ -z "$file" ]; then
@@ -17,8 +12,6 @@ case "$1" in
         exec cat "$file"
         ;;
     WebFetch)
-        # No -f: an HTTP error status still exits 0 and prints the body, so a
-        # non-zero exit means the request never got a response.
         err=$(mktemp)
         if curl -sS --connect-timeout 10 -- "$URL" 2>"$err"; then
             rm -f "$err"

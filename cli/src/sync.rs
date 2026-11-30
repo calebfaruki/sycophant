@@ -30,8 +30,6 @@ pub(crate) fn extract_assets(scope: &Scope) -> Result<(), String> {
     Ok(())
 }
 
-/// Extract this binary's commands chart and return its directory, so a render
-/// never uses a chart a different sycoadm left behind.
 pub(crate) fn extract_commands_chart(scope: &Scope) -> Result<PathBuf, String> {
     let dir = scope.commands_chart_dir();
     extract(&dir, &assets::COMMANDS_CHART)?;
@@ -39,8 +37,6 @@ pub(crate) fn extract_commands_chart(scope: &Scope) -> Result<PathBuf, String> {
 }
 
 fn extract(dir: &Path, embedded: &Dir<'static>) -> Result<(), String> {
-    // Remove first so files deleted from the embedded chart don't linger from a
-    // prior extract — otherwise helm would re-render a since-removed template.
     let _ = fs::remove_dir_all(dir);
     fs::create_dir_all(dir).map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
     embedded

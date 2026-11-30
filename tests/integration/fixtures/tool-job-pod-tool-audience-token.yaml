@@ -8,10 +8,6 @@ metadata:
     app.kubernetes.io/component: capability-job
     sycophant.md/agent: chainsaw-gvisor
 spec:
-  # The legitimate shape: a capability-job's projected SA token carries the
-  # tool.toolset.sycophant.md audience (shared::podspec::sa_token_volume with
-  # TOOL_TOOLSET_AUDIENCE). The audience pin must ADMIT this — proving the
-  # rule bans only foreign audiences, not projected tokens as a class.
   automountServiceAccountToken: false
   containers:
     - name: toolset

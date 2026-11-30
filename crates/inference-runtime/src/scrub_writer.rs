@@ -1,11 +1,3 @@
-//! tracing-subscriber `MakeWriter` that filters every formatted log byte
-//! through a `ScrubSet` before emitting to the inner writer.
-//!
-//! Wraps `io::stdout()` by default. Used by main.rs to install a
-//! tracing subscriber that cannot leak registered secrets via log lines,
-//! even when downstream crates (reqwest, hyper) emit raw header values
-//! under `RUST_LOG=trace`.
-
 use shared::scrub::ScrubSet;
 use std::io;
 use std::sync::Arc;
@@ -48,9 +40,6 @@ impl<W: io::Write> io::Write for ScrubWriter<W> {
         }
         let raw = std::str::from_utf8(buf).unwrap_or("");
         let scrubbed = self.set.apply(raw);
-        // Report `buf.len()` consumed so the formatter doesn't loop;
-        // we always consume the entire input regardless of how many
-        // bytes we wrote downstream.
         self.inner.write_all(scrubbed.as_bytes())?;
         Ok(buf.len())
     }
@@ -69,7 +58,6 @@ mod tests {
 
     const SCRUB_ENV: &str = "TEST_WRITER_SCRUB";
 
-    /// Sink that scrub-filters bytes and stores the result for inspection.
     #[derive(Clone, Default)]
     struct CapturingSink {
         buf: Arc<Mutex<Vec<u8>>>,
@@ -142,8 +130,6 @@ mod tests {
         std::env::remove_var(SCRUB_ENV);
     }
 
-    /// Inner writer that records every `flush()` call. Used to prove
-    /// ScrubWriter forwards flush to its inner writer (not a no-op).
     #[derive(Default)]
     struct FlushCountingInner {
         flushes: u32,
@@ -162,8 +148,6 @@ mod tests {
     #[test]
     #[serial]
     fn flush_propagates_to_inner() {
-        // ScrubWriter must forward flush calls to its inner writer, not return
-        // Ok(()) directly.
         std::env::remove_var(SCRUB_ENV);
         let set = Arc::new(ScrubSet::from_env_var(SCRUB_ENV));
         let mut writer = ScrubWriter::new(set, FlushCountingInner::default());

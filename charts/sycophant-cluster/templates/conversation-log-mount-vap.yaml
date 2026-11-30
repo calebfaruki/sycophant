@@ -1,14 +1,3 @@
-# The per-agent conversation log lives on the harness's
-# ag-<agent>-conversation PVC; only the harness may mount it. The real
-# guarantee is structural: untrusted tool code runs in separate capability-job
-# pods whose SA has no RBAC and whose token carries a non-apiserver audience, so
-# it cannot create a pod at all, let alone mount the log volume. This VAP is
-# defense-in-depth against a chart/author mistake that misroutes the log PVC into
-# a non-harness pod: that pod won't carry the harness component label, so
-# it is denied. It is NOT a control against a compromised provision installer or
-# cluster-admin, who could stamp the label (or delete this policy) outright —
-# that is out of the agent-adversarial model and defended by kubeconfig
-# custody, not admission.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:

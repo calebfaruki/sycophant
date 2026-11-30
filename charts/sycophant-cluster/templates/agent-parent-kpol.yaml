@@ -1,10 +1,4 @@
 {{- if include "sycophant.renderKyverno" . }}
-# An agent command with `parent` makes its target a sub-agent of that agent.
-# A sub-agent has no sub-agents, read from live cluster state: the parent may
-# not be a sub-agent, and the target may not already be a parent. The agent
-# chart labels a sub-agent's ServiceAccount `ag-<name>` with
-# sycophant.md/parent. sycoadm and self-service write the same command, so this
-# one policy covers both. The lookups run only when the command names a parent.
 apiVersion: policies.kyverno.io/v1
 kind: ValidatingPolicy
 metadata:

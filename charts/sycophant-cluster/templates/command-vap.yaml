@@ -1,29 +1,3 @@
-{{- /*
-The identity gate every provision, reap and suspend command rides on. A command
-lands in a namespace whose RBAC is coarser than the operator intends (a tenant
-namespace, or sycophant-system for the tenant provision command whose target
-namespace does not exist yet), so placement cannot decide who may act. Each VAP
-admits the command only when the apiserver-stamped caller is an issuer-prefixed
-user. The apiserver maps identity as `<issuer>#<sub>`, so a standing
-ServiceAccount credential (system:...) never carries the prefix and is rejected.
-CREATE and UPDATE are both gated because a command name is reused and the
-reactor acts on an UPDATE as readily as a CREATE.
-failurePolicy Fail closes the gate if the policy cannot evaluate.
-
-Params: ctx, name (policy name), command (command name, or the name prefix when
-prefix is true, with the rest of the name in variables.suffix), keys (the
-closed set of data keys), keyPattern and keyHelp (optional: a regex a key may
-match instead, and its wording for the message), noun and action (for the identity message), shape
-(extra validations), and system (true when the command lives in
-sycophant-system rather than a tenant namespace).
-
-A prefixed command is a per-target command, named <command>-<10hex> with its
-full target in the sycophant.md/target annotation (variables.target).
-Admission has no sha256, so it checks only that the suffix is ten lowercase
-hex; targetRule (a CEL condition on variables.target) and targetHelp (its
-message) bound the target itself. The tenant command's suffix is bound by its
-own shape instead, to data.tenant.
-*/ -}}
 {{- define "sycophant.commandVap" -}}
 {{- $ctx := .ctx -}}
 {{- $a := ternary "an" "a" (has (substr 0 1 .noun) (list "a" "e" "i" "o")) -}}
@@ -110,8 +84,6 @@ spec:
       message: "{{ $.targetHelp }}"
     {{- end }}
     {{- with .shape }}{{ . | trim | nindent 4 }}{{ end }}
-    # A command is a sycophant-controlled object, so it must carry
-    # part-of=sycophant.
     - expression: >-
         has(object.metadata.labels) &&
         'app.kubernetes.io/part-of' in object.metadata.labels &&
@@ -129,26 +101,6 @@ spec:
   validationActions: [Deny]
 {{- end -}}
 
-{{- /*
-A tenant is identified by its tenant hash, the first ten hex of
-sha256(owner + "\n" + chosen name): the command is provision-tenant-<hash>,
-data.tenant is the same hash and the namespace is tenant-<hash>. The chosen
-name rides in sycophant.md/target as free text (uppercase and spaces allowed,
-as in "Default"); it is hashed byte for byte and recorded on the Namespace,
-nothing more.
-
-Every other target but a user's becomes part of a helm release name, which
-helm caps at 53 characters, so each target cap is 53 minus its release prefix:
-ts-<name> and ch-<name> leave 50, inf-<key> 49. An agent name is capped at
-49, below the 50 that ag-<name> leaves, so its Service ag-<name>-capability
-fits the 63-character Service name limit. The reactor reads capacity as the
-ResourceQuota bound, and a missing one would abort the whole generate
-silently, so it fails closed here.
-
-TODO: agent object names are the release plus a role suffix, so agent
-`a` and agent `a-unprivileged` both render `ag-a-unprivileged`. Helm refuses
-the second install; decide whether to reject such names here instead.
-*/ -}}
 {{ include "sycophant.commandVap" (dict "ctx" . "name" "command-provision-tenant" "system" true "prefix" true
   "command" (include "sycophant.provisionCommandName" .) "noun" "provision" "action" "provision"
   "keys" (list "tenant" "capacity" "owner" "owner-hash" "headscale.enabled" "headscale.serverUrl" "headscale.magicDns" "headscale.baseDomain" "headscale.storageClass" "headscale.acme.enabled" "headscale.acme.email")
@@ -173,7 +125,6 @@ variables.target.matches(r'^[^"\\\p{Cc}\x{2028}\x{2029}]+$')`
     object.data['owner-hash'].matches('^[a-f0-9]{16}$')
   message: "a provision command must carry an 'owner-hash' that is 16 lowercase hex characters"
 
-# headscale booleans
 - expression: >-
     !has(object.data) || ['headscale.enabled', 'headscale.magicDns', 'headscale.acme.enabled'].all(k,
       !(k in object.data) || object.data[k] == '' || object.data[k] in ['true', 'false'])
@@ -183,40 +134,34 @@ variables.target.matches(r'^[^"\\\p{Cc}\x{2028}\x{2029}]+$')`
       k in object.data && object.data[k] != '' && !(object.data[k] in ['true', 'false']))[0] +
     "' must be \"true\" or \"false\""
 
-# headscale.serverUrl required when enabled
 - expression: >-
     !has(object.data) || object.data[?'headscale.enabled'].orValue('false') != 'true' ||
     object.data[?'headscale.serverUrl'].orValue('') != ''
   message: "a provision command with 'headscale.enabled' \"true\" must carry a non-empty 'headscale.serverUrl'"
 
-# headscale.serverUrl format (empty allowed)
 - expression: >-
     !has(object.data) || !('headscale.serverUrl' in object.data) ||
     object.data['headscale.serverUrl'] == '' ||
     object.data['headscale.serverUrl'].matches('^https?://[a-zA-Z0-9._:/@?&=%~+-]+$')
   message: "a provision command's 'headscale.serverUrl' must be an http or https URL"
 
-# headscale.acme.email required when acme.enabled
 - expression: >-
     !has(object.data) || object.data[?'headscale.acme.enabled'].orValue('false') != 'true' ||
     object.data[?'headscale.acme.email'].orValue('') != ''
   message: "a provision command with 'headscale.acme.enabled' \"true\" must carry a non-empty 'headscale.acme.email'"
 
-# headscale.baseDomain: DNS name (empty allowed)
 - expression: >-
     !has(object.data) || !('headscale.baseDomain' in object.data) ||
     object.data['headscale.baseDomain'] == '' ||
     object.data['headscale.baseDomain'].matches('^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$')
   message: "a provision command's 'headscale.baseDomain' must be a DNS name"
 
-# headscale.storageClass: Kubernetes name (empty allowed)
 - expression: >-
     !has(object.data) || !('headscale.storageClass' in object.data) ||
     object.data['headscale.storageClass'] == '' ||
     object.data['headscale.storageClass'].matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
   message: "a provision command's 'headscale.storageClass' must be a Kubernetes name"
 
-# headscale.acme.email: email (empty allowed)
 - expression: >-
     !has(object.data) || !('headscale.acme.email' in object.data) ||
     object.data['headscale.acme.email'] == '' ||
@@ -304,11 +249,6 @@ size(variables.target) <= 49`
 size(variables.target) <= 49`
   "targetHelp" "a reap-agent command's sycophant.md/target must be a DNS-safe name of at most 49 characters" ) }}
 ---
-{{- /*
-One agent's instructions folder, carried whole as `archive` (a base64 gzip
-tar). No pattern runs over the archive: a CEL pass over a value near the 1 MiB
-object limit risks the policy's cost budget. The job checks the archive.
-*/}}
 {{ include "sycophant.commandVap" (dict "ctx" . "name" "command-provision-instructions" "prefix" true
   "command" (include "sycophant.instructionsProvisionCommandName" .) "noun" "instructions" "action" "deliver instructions"
   "keys" (list "archive")
@@ -335,30 +275,19 @@ size(variables.target) <= 49`
   "targetRule" `has(object.data) && object.data.?user.orValue('') == variables.target`
   "targetHelp" "a user command's sycophant.md/target must equal its 'user'"
   "shape" `
-# A quote, backslash, control character, or Unicode line or paragraph
-# separator is refused in the subject. The renderers already escape these
-# (installer JSON, the user chart's quote function); the rule keeps them out
-# of the value whatever renders it.
 - expression: >-
     has(object.data) && 'user' in object.data &&
     object.data['user'].matches(r'^https?://[^#"\\\p{Cc}\x{2028}\x{2029}]+#[^"\\\p{Cc}\x{2028}\x{2029}]+$')
   message: "a user command's 'user' must be an issuer-prefixed subject <issuer>#<sub> with no quote, backslash, control character, or line separator"
-# The agent list: a comma list of DNS-safe names, each at most 49
-# characters so the per-agent objects the user release renders stay inside
-# the name limits.
 - expression: >-
     !has(object.data) || !('agents' in object.data) ||
     object.data['agents'].matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?(,[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$') &&
     object.data['agents'].split(',').all(a, size(a) <= 49)
   message: "a user command's 'agents' must be a comma list of DNS-safe names of at most 49 characters each"
-# Every handle value is that channel's own platform user ID. The same
-# defense-in-depth character rule as the subject applies: non-empty, no quote, backslash, or control character.
 - expression: >-
     !has(object.data) || object.data.all(k, !k.startsWith('handle.') ||
     (object.data[k] != '' && object.data[k].matches(r'^[^"\\\p{Cc}\x{2028}\x{2029}]+$')))
   message: "each handle value in a user command must be a non-empty platform user ID with no quote, backslash, or control character"
-# The display name reaches other people's terminals. Format characters,
-# such as bidi overrides, are refused too, as RFC 8266 does for nicknames.
 - expression: >-
     !has(object.data) || !('display-name' in object.data) ||
     object.data['display-name'].matches(r'^[^"\\\p{Cc}\p{Cf}\x{2028}\x{2029}]+$')
@@ -430,15 +359,6 @@ size(variables.target) <= 50`
 size(variables.target) <= 50`
   "targetHelp" "a reap-toolset command's sycophant.md/target must be a DNS-safe name of at most 50 characters" ) }}
 ---
-{{- /*
-One model per inference provision command. A `server.image` key makes it local: the chart renders
-its server and Service `inf-<key>` on one fixed port, and the harness
-derives that address itself, so a local one carries no baseUrl. Otherwise it
-is remote, names the job image the harness runs, and its baseUrl host must be a
-dotted name or an IPv4 address, the two shapes the chart turns into an egress
-rule. Numbers are digit strings and booleans "true" or "false", since command
-data is flat strings.
-*/}}
 {{ include "sycophant.commandVap" (dict "ctx" . "name" "command-provision-inference" "prefix" true
   "command" (include "sycophant.inferenceProvisionCommandName" .) "noun" "inference" "action" "install a model"
   "keys" (list "format" "model" "baseUrl" "image" "secret" "server.image" "server.weights" "server.weightsPath" "server.weightsDelivery" "server.contextBudget" "server.slots" "server.outputCap" "server.threads" "server.temp" "server.memory" "server.cpu" "server.singleNodeException" "server.chatTemplate" "server.thinking")

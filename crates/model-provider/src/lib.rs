@@ -8,14 +8,6 @@ use futures::Stream;
 use serde::{Deserialize, Serialize};
 use std::pin::Pin;
 
-/// Split the first complete SSE event off the front of an accumulating buffer.
-///
-/// Returns `Some((event_text, remaining_buffer))` if a `\n\n` separator is found.
-/// Returns `None` if the buffer doesn't yet contain a complete event.
-///
-/// Shared by `claude::parse_sse_stream` and `openai::parse_sse_stream`. The
-/// `+ 2` offset to skip past the separator is the load-bearing arithmetic;
-/// extracted for unit-testability.
 pub(crate) fn split_first_sse_event(buffer: &str) -> Option<(String, String)> {
     let pos = buffer.find("\n\n")?;
     Some((buffer[..pos].to_string(), buffer[pos + 2..].to_string()))
@@ -32,7 +24,6 @@ mod sse_buffer_tests {
 
     #[test]
     fn split_with_two_events_extracted_in_sequence() {
-        // If the offset is wrong, the second event would be malformed.
         let (event1, rest) = split_first_sse_event("a\n\nb\n\nc").unwrap();
         assert_eq!(event1, "a");
         let (event2, rest2) = split_first_sse_event(&rest).unwrap();
@@ -108,10 +99,6 @@ pub fn collect_tool_calls(events: &[StreamEvent]) -> Vec<proto_common::ToolCall>
             }
             StreamEvent::Done { .. } => {
                 for tc in &mut tool_calls {
-                    // Zero-arg calls stream no input fragments, leaving an
-                    // empty accumulator. The tool_use API contract requires
-                    // input to be a JSON object, so normalize empty input to
-                    // {} rather than an empty string.
                     if tc.input_json.is_empty() {
                         tc.input_json = "{}".to_string();
                     }
@@ -126,12 +113,6 @@ pub fn collect_tool_calls(events: &[StreamEvent]) -> Vec<proto_common::ToolCall>
     tool_calls
 }
 
-/// Map one provider `StreamEvent` to the harness `TurnEvent`. The harness turn
-/// loop consumes these whether the call ran locally in-process or on a remote
-/// inference-runtime pod, so both paths share this conversion. `Done` and
-/// `ThinkingDelta` carry no forwarded event: `Done` is assembled into the
-/// authoritative `TurnComplete` separately, and thinking is accumulated
-/// downstream, not streamed.
 pub fn stream_event_to_turn_event(event: &StreamEvent) -> Option<toolset_proto::TurnEvent> {
     use toolset_proto::turn_event;
     let event = match event {
@@ -160,10 +141,6 @@ pub fn stream_event_to_turn_event(event: &StreamEvent) -> Option<toolset_proto::
     Some(toolset_proto::TurnEvent { event: Some(event) })
 }
 
-/// Assemble the authoritative `TurnComplete` from the whole event stream: the
-/// harness turn loop reads its result from this frame's content and tool calls,
-/// not from the streamed deltas. `stop_reason` maps the provider's terminal
-/// signal to the proto enum.
 pub fn assemble_turn_complete(
     events: &[StreamEvent],
     stop_reason: &str,
@@ -189,10 +166,6 @@ pub fn assemble_turn_complete(
     }
 }
 
-/// One `TurnError` frame carrying a message. The harness turn loop treats a
-/// stream that yields an error then ends as a per-turn abort, not an
-/// infrastructure restart, so a fail-closed model resolution or a dial that
-/// never connects ends this one turn without cycling the pod.
 pub fn error_turn_event(message: String) -> toolset_proto::TurnEvent {
     use toolset_proto::turn_event;
     toolset_proto::TurnEvent {
@@ -293,10 +266,6 @@ mod provider_helpers {
 
     #[test]
     fn collect_tool_calls_zero_args_no_input_events_yields_empty_object() {
-        // Anthropic streams no ToolUseInput events for a zero-arg call.
-        // Without normalization the tc.input stays as Value::Null,
-        // serializes as "input": null, and Anthropic 400s on the next
-        // turn. Should normalize to {}.
         let events = vec![
             StreamEvent::ToolUseStart {
                 id: "tc-1".into(),

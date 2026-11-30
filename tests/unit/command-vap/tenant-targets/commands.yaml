@@ -1,7 +1,7 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: provision-tenant-e07ba6258f
+  name: provision-tenant-6fbeeed656
   annotations:
     sycophant.md/target: Default
   namespace: sycophant-system
@@ -9,15 +9,15 @@ metadata:
     sycophant.md/command: "true"
     app.kubernetes.io/part-of: sycophant
 data:
-  tenant: e07ba6258f
+  tenant: 6fbeeed656
   capacity: 2Gi
-  owner: "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#operator"
-  owner-hash: "027164b38d531173"
+  owner: "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#sysadmin"
+  owner-hash: "849670e33d33d02e"
 ---
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: provision-tenant-d5f1e46399
+  name: provision-tenant-c4600f7cd3
   annotations:
     sycophant.md/target: Hello World
   namespace: sycophant-system
@@ -25,12 +25,11 @@ metadata:
     sycophant.md/command: "true"
     app.kubernetes.io/part-of: sycophant
 data:
-  tenant: d5f1e46399
+  tenant: c4600f7cd3
   capacity: 2Gi
-  owner: "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#operator"
-  owner-hash: "027164b38d531173"
+  owner: "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#sysadmin"
+  owner-hash: "849670e33d33d02e"
 ---
-# 63 characters: the longest admitted target.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -44,10 +43,9 @@ metadata:
 data:
   tenant: 7c9786dd1b
   capacity: 2Gi
-  owner: "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#operator"
-  owner-hash: "027164b38d531173"
+  owner: "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#sysadmin"
+  owner-hash: "849670e33d33d02e"
 ---
-# 64 characters: one over.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -61,10 +59,9 @@ metadata:
 data:
   tenant: 81f1238129
   capacity: 2Gi
-  owner: "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#operator"
-  owner-hash: "027164b38d531173"
+  owner: "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#sysadmin"
+  owner-hash: "849670e33d33d02e"
 ---
-# A carriage return in the chosen name.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -78,10 +75,9 @@ metadata:
 data:
   tenant: c59d4148b8
   capacity: 2Gi
-  owner: "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#operator"
-  owner-hash: "027164b38d531173"
+  owner: "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#sysadmin"
+  owner-hash: "849670e33d33d02e"
 ---
-# A double quote in the chosen name.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -95,10 +91,9 @@ metadata:
 data:
   tenant: "0789268956"
   capacity: 2Gi
-  owner: "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#operator"
-  owner-hash: "027164b38d531173"
+  owner: "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#sysadmin"
+  owner-hash: "849670e33d33d02e"
 ---
-# No sycophant.md/target at all.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -110,10 +105,9 @@ metadata:
 data:
   tenant: e5d140fd46
   capacity: 2Gi
-  owner: "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#operator"
-  owner-hash: "027164b38d531173"
+  owner: "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#sysadmin"
+  owner-hash: "849670e33d33d02e"
 ---
-# A raw-token name: name suffix and data.tenant equal, but not 10 hex.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -127,10 +121,9 @@ metadata:
 data:
   tenant: acme
   capacity: 2Gi
-  owner: "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#operator"
-  owner-hash: "027164b38d531173"
+  owner: "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#sysadmin"
+  owner-hash: "849670e33d33d02e"
 ---
-# Uppercase hex is not the lowercase 10hex shape.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -144,5 +137,5 @@ metadata:
 data:
   tenant: 8F6FC2B2F4
   capacity: 2Gi
-  owner: "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#operator"
-  owner-hash: "027164b38d531173"
+  owner: "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#sysadmin"
+  owner-hash: "849670e33d33d02e"

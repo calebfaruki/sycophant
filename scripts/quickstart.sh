@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Run the README CLI quickstart end to end with the hello-world examples, then
-# open `syco chat`. Re-running reuses the cluster and re-applies each piece.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -19,14 +17,13 @@ step "Building sycoadm and syco"
 make -C "$REPO_ROOT" sycoadm syco
 export PATH="$REPO_ROOT/target:$PATH"
 
-# Only sycoadm gets the shared dir: syco reads SYCO_CONFIG_DIR too.
-sycoadm() { SYCO_CONFIG_DIR="$OPERATOR_CONFIG_DIR" command sycoadm "$@"; }
+sycoadm() { SYCO_CONFIG_DIR="$SYSADMIN_CONFIG_DIR" command sycoadm "$@"; }
 
-saved_email="$OPERATOR_CONFIG_DIR/oidc/operator-email"
+saved_email="$SYSADMIN_CONFIG_DIR/oidc/sysadmin-email"
 if [ -z "${SYCO_EMAIL:-}" ] && [ -s "$saved_email" ]; then
   SYCO_EMAIL="$(cat "$saved_email")"
 fi
-export SYCO_EMAIL="${SYCO_EMAIL:-$OPERATOR_EMAIL}"
+export SYCO_EMAIL="${SYCO_EMAIL:-$SYSADMIN_EMAIL}"
 syco_credentials
 
 step "Cluster"

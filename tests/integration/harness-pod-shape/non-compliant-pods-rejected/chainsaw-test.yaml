@@ -32,7 +32,6 @@ spec:
           bindings:
             - name: tenant_ns
               value: ($tenant_ns)
-    # Kubelet mounts a kube-apiserver-audience SA token when the field is absent.
     - name: reject-missing-automount-optout
       try:
         - apply:
@@ -42,7 +41,6 @@ spec:
               - check:
                   ($error != null): true
                   (contains($error, 'automountServiceAccountToken must be set to false')): true
-    # PSS-restricted has no readOnlyRootFilesystem backstop; only this rule enforces it.
     - name: reject-missing-readonly-rootfs
       try:
         - create:
@@ -52,7 +50,6 @@ spec:
               - check:
                   ($error != null): true
                   (contains($error, 'readOnlyRootFilesystem')): true
-    # Unbounded workloads can starve other tenants.
     - name: reject-missing-resource-limits
       try:
         - apply:
@@ -62,7 +59,6 @@ spec:
               - check:
                   ($error != null): true
                   (contains($error, 'must define resource limits')): true
-    # A kube-apiserver bearer token would let the harness read its own RBAC and escalate.
     - name: reject-projected-sa-token
       try:
         - apply:
@@ -72,7 +68,6 @@ spec:
               - check:
                   ($error != null): true
                   (contains($error, 'projected volume sources must be')): true
-    # A Secret smuggled in as a projected source is refused by the source allow-list.
     - name: reject-projected-secret-source
       try:
         - create:
@@ -82,7 +77,6 @@ spec:
               - check:
                   ($error != null): true
                   (contains($error, 'projected volume sources must be')): true
-    # A direct Secret volume is refused by the volume-type allow-list.
     - name: reject-secret-volume
       try:
         - create:

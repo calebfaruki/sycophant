@@ -1,15 +1,3 @@
-//! Watch a labeled set of ConfigMaps and rebuild a live table from the whole
-//! set on every delivery.
-//!
-//! A ConfigMap added after boot (a new toolset, say) takes
-//! effect without a pod roll, so the whole label set is watched and every
-//! present ConfigMap merged on each delivery. The raw `watcher::Event` stream is consumed rather than
-//! `watch_object` so the re-list boundary stays visible and a re-list swaps
-//! atomically instead of leaking a half-built table.
-//!
-//! `merge` folds the current set into a fresh table and returns the rejection
-//! reasons for any ConfigMap it dropped; `subject` names the delivery in logs.
-
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -19,8 +7,6 @@ use kube::runtime::watcher;
 use kube::{Api, Client as KubeClient};
 use tokio::sync::RwLock;
 
-/// Watch the ConfigMaps in `namespace` matching `label`, rebuilding `table` via
-/// `merge` on every delivery. `ready_tx` fires once the initial sync lands.
 pub async fn watch_configmaps<T, M>(
     client: KubeClient,
     namespace: &str,
@@ -38,8 +24,6 @@ where
     let config = watcher::Config::default().labels(label);
     let mut stream = watcher::watcher(api, config).boxed();
 
-    // The live ConfigMap set, keyed by name. A re-list rebuilds it into
-    // `scratch` first so the live table is never transiently emptied.
     let mut current: BTreeMap<String, ConfigMap> = BTreeMap::new();
     let mut scratch: BTreeMap<String, ConfigMap> = BTreeMap::new();
 
@@ -73,10 +57,6 @@ where
     Ok(())
 }
 
-/// Merge the `data_key` entry of every ConfigMap, parsed by `parse`, into one
-/// map. A ConfigMap missing the key or failing to parse is reported and skipped,
-/// never emptying the ones that parsed. One release owns each name, so
-/// overlapping entries are equal by construction.
 pub fn merge_configmaps<'a, I, V, F>(
     cms: I,
     data_key: &str,
@@ -102,9 +82,6 @@ where
     (map, errors)
 }
 
-/// Parse each ConfigMap's whole flat data with `parse`, keyed by its
-/// `app.kubernetes.io/name` label. A ConfigMap without the label or failing to
-/// parse is reported and skipped.
 pub fn merge_labelled<'a, I, V, F>(cms: I, parse: F) -> (HashMap<String, V>, Vec<String>)
 where
     I: IntoIterator<Item = &'a ConfigMap>,
@@ -138,7 +115,6 @@ fn key(cm: &ConfigMap) -> String {
     cm.metadata.name.clone().unwrap_or_default()
 }
 
-/// Rebuild the merged table from the current ConfigMap set and swap it in.
 async fn install<T, M>(
     current: &BTreeMap<String, ConfigMap>,
     table: &Arc<RwLock<T>>,

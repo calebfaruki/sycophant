@@ -1,13 +1,7 @@
 #!/usr/bin/env bash
-# Step-0 preflight for the sycophant from-scratch build + e2e. Checks the host
-# prerequisites that otherwise fail cryptically deep into the build, plus free
-# disk, and prints one exact fix line per missing item (macOS + Linux). Exits
-# nonzero if anything required is missing, so scripts/e2e.sh aborts before doing
-# any expensive work. Safe to run standalone:  scripts/preflight.sh
 
 set -uo pipefail
 
-# Disk thresholds (GB).
 VM_DISK_FAIL=8
 readonly VM_DISK_FAIL
 VM_DISK_WARN=15
@@ -15,7 +9,7 @@ readonly VM_DISK_WARN
 HOST_DISK_WARN=20
 readonly HOST_DISK_WARN
 
-OS="$(uname -s)" # Darwin | Linux
+OS="$(uname -s)"
 readonly OS
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly REPO_ROOT
@@ -26,8 +20,6 @@ ylw() { printf '\033[1;33m%s\033[0m' "$*"; }
 
 MISSING=0
 
-# need <label> <probe-cmd> <macos-fix> <linux-fix>
-# Records a failure (with the OS-appropriate fix) when the probe fails.
 need() {
   local label="$1" probe="$2" macfix="$3" linfix="$4"
   if eval "$probe" >/dev/null 2>&1; then
@@ -42,7 +34,6 @@ need() {
 
 echo "==> sycophant preflight  (os=${OS})"
 
-# ---- cluster + build tooling on PATH ----
 echo "-- toolchain --"
 need "docker (running)" "docker info" \
   "open Docker Desktop (or: brew install --cask docker)" \
@@ -70,13 +61,11 @@ need "PyYAML" "python3 -c 'import yaml'" "install PyYAML for python3" \
 need "go" "command -v go" "brew install go" "https://go.dev/doc/install"
 need "envsubst" "command -v envsubst" "brew install gettext" \
   "apt-get install -y gettext-base"
-# Step 5 drives the app path with grpcurl over the run's tailnet.
 need "grpcurl" "command -v grpcurl" "brew install grpcurl" \
   "https://github.com/fullstorydev/grpcurl/releases"
 need "tailscale" "command -v tailscale" "brew install tailscale" \
   "curl -fsSL https://tailscale.com/install.sh | sh"
 
-# ---- C toolchain (native link step) ----
 if [ "$OS" = "Darwin" ]; then
   need "Xcode command-line tools" "xcode-select -p" \
     "xcode-select --install" "n/a"
@@ -86,7 +75,6 @@ else
     "apt-get install -y build-essential  (or: $DNF_DEV)"
 fi
 
-# ---- disk ----
 echo "-- disk --"
 host_free_kb="$(df -Pk "$REPO_ROOT" 2>/dev/null | awk 'NR==2{print $4}')"
 if [ -n "${host_free_kb:-}" ]; then

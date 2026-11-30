@@ -1,24 +1,12 @@
-//! Channel-stream tool catalog. These are tools the LLM advertises and
-//! invokes, but their execution lives on the client side. When the
-//! tool_router sees one of these names, it dispatches through the relay
-//! gateway's `SendServerNotification` / `SendServerRequestAndAwait` RPCs.
-//! The client receives a
-//! `ChannelStreamOutbound::ServerRequest` frame and acts accordingly.
-
 use proto_common::{text_block, CallToolResponse, ToolInfo};
 
 use crate::clients::RelayRpc;
 
-// TODO: fix or remove these three tools. No client supports them (syco
-// supports approvals only), so the relay refuses every call and the model
-// gets an error.
 const REVEAL_PATH: &str = "RevealPath";
 pub(crate) const REQUEST_USER_INPUT: &str = "RequestUserInput";
 pub(crate) const REQUEST_USER_AUTH: &str = "RequestUserAuth";
 const REQUEST_TIMEOUT_SECONDS: u32 = 30;
 
-/// Whether a tool waits for a client response (Request) or fires and
-/// forgets (Notification).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Notification,
@@ -33,7 +21,6 @@ fn kind_of(name: &str) -> Option<Kind> {
     }
 }
 
-/// Definitions advertised to the LLM.
 pub(crate) fn tool_definitions() -> Vec<ToolInfo> {
     vec![
         ToolInfo {
@@ -88,8 +75,6 @@ pub(crate) fn tool_definitions() -> Vec<ToolInfo> {
     ]
 }
 
-/// Dispatch a channel-stream tool call. With no connected client the call
-/// returns an error result to the model.
 pub(crate) async fn dispatch(
     name: &str,
     input_json: &str,
@@ -141,8 +126,6 @@ pub(crate) async fn dispatch(
     }
 }
 
-/// Map a `SendServerRequestAndAwait` outcome to a `CallToolResponse` the
-/// agent loop can fold into its next continuation.
 fn outcome_to_tool_response(
     method: &str,
     outcome: crate::clients::ServerRequestOutcome,

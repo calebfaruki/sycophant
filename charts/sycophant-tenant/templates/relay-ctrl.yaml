@@ -9,9 +9,6 @@ metadata:
     app.kubernetes.io/name: relay-controller
 spec:
   replicas: 1
-  # Recreate (not RollingUpdate): the gateway holds the live channel and
-  # turn-state maps in memory. RollingUpdate would briefly run two
-  # gateways, splitting a conversation's subscribers across them.
   strategy:
     type: Recreate
   selector:
@@ -55,8 +52,6 @@ spec:
             capabilities:
               drop: [ALL]
           env:
-            # Namespace the gateway reads the relay-identity ConfigMaps and
-            # submits its authorization reviews in.
             - name: RELAY_NAMESPACE
               value: "{{ .Release.Namespace }}"
             - name: IDP_ISSUER
@@ -68,25 +63,12 @@ spec:
             - name: HEARTBEAT_INTERVAL_SECS
               value: "{{ .Values.relay.heartbeatIntervalSecs }}"
           ports:
-            # Internal listener (9090): K8s ServiceAccount tokens via
-            # TokenReview. Admitted only from harness pods by relay-ingress.
             - name: grpc-internal
               containerPort: 9090
-            # App listener (9091): person tokens, authenticated by
-            # TokenReview and authorized per request by
-            # SubjectAccessReview. Admitted only from the tailnet channel
-            # pod by relay-ingress.
             - name: grpc-app
               containerPort: 9091
-            # Channel listener (9092): channel ServiceAccount tokens only,
-            # authenticated by an audience-pinned TokenReview and authorized
-            # by SubjectAccessReview. Admitted only from channel-class:
-            # principal pods by relay-ingress.
             - name: grpc-channel
               containerPort: 9092
-          # Startup blocks on the identity watcher's initial sync. A
-          # generous startupProbe avoids liveness flapping during that
-          # window.
           startupProbe:
             grpc:
               port: 9090
@@ -103,8 +85,6 @@ spec:
             initialDelaySeconds: 10
             periodSeconds: 10
           volumeMounts:
-            # Outbound to the per-agent harness: forward each HarnessControl
-            # RPC. Token audience is relay.harness.
             - name: relay-harness-auth
               mountPath: /var/run/secrets/relay/harness
               readOnly: true
@@ -129,16 +109,12 @@ metadata:
 spec:
   type: ClusterIP
   ports:
-    # Harness link. In-cluster callers only, per relay-ingress.
     - name: grpc
       port: 9090
       targetPort: grpc-internal
-    # App port. Reachable only from the tailnet channel pod, per relay-ingress.
     - name: grpc-app
       port: 9091
       targetPort: grpc-app
-    # Channel port. Reachable only from channel-class: principal pods,
-    # per relay-ingress.
     - name: grpc-channel
       port: 9092
       targetPort: grpc-channel

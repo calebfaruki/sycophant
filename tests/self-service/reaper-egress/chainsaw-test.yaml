@@ -3,7 +3,6 @@ kind: Test
 metadata:
   name: reaper-egress
 spec:
-  # Probes the store, so it runs alone.
   concurrent: false
   description: >
     The instruction-file reaper's egress policy is accepted by Cilium, lets the

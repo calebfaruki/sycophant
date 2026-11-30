@@ -5,11 +5,6 @@ option go_package = "github.com/sycophant-md/sycophant/cmd/syco/internal/proto/r
 
 import "sycophant/common/v1/common.proto";
 
-// --- External client-facing gateway ---
-//
-// The external ingress surface for person tokens (app and terminal-client
-// paths) and channel ServiceAccount tokens. Every RPC here is reachable only
-// through the listeners that demand the matching credential class.
 
 service RelayGateway {
   rpc Discover (DiscoverRequest) returns (DiscoverResponse);
@@ -28,36 +23,19 @@ service RelayGateway {
   rpc ChannelStreamReceive (sycophant.common.v1.ChannelStreamReceiveRequest) returns (stream sycophant.common.v1.ChannelStreamOutbound);
   rpc WatchTools (sycophant.common.v1.WatchToolsRequest) returns (stream sycophant.common.v1.ToolListUpdate);
 
-  // --- Client-driven tool-call lifecycle (dispatch / await / cancel) ---
-  //
-  // Verify-then-forward the harness's cancelable tool-call surface to the
-  // request's named agent, after a reach review for the caller's
-  // subject. CancelTool names no agent; the relay resolves it from the
-  // call_id. Same request/response types as the harness.
   rpc DispatchTool (sycophant.common.v1.CallToolRequest) returns (sycophant.common.v1.DispatchToolResponse);
   rpc AwaitToolResult (sycophant.common.v1.AwaitToolResultRequest) returns (stream sycophant.common.v1.ToolResultFrame);
   rpc CancelTool (sycophant.common.v1.CancelToolRequest) returns (sycophant.common.v1.CancelToolResponse);
 }
 
-// --- In-cluster internal surface ---
-//
-// Reachable only by in-cluster SA-token holders: the harness dials
-// this. Not exposed on the external listener.
 
 service RelayInternal {
   rpc Subscribe (sycophant.common.v1.SubscribeRequest) returns (stream sycophant.common.v1.UserMessage);
   rpc SendServerNotification (sycophant.common.v1.SendServerNotificationRequest) returns (sycophant.common.v1.SendServerNotificationResponse);
   rpc SendServerRequestAndAwait (sycophant.common.v1.SendServerRequestAndAwaitRequest) returns (sycophant.common.v1.SendServerRequestAndAwaitResponse);
-  // The harness pushes the assistant reply as a separate RPC from turn-state.
   rpc DeliverReply (DeliverReplyRequest) returns (DeliverReplyResponse);
-  // The harness pushes a turn-state event at turn start and end.
   rpc DeliverTurnState (DeliverTurnStateRequest) returns (DeliverTurnStateResponse);
-  // Harness pushes one streamed activity frame produced during a turn.
-  // Unary-per-frame; the gateway wraps the StreamItem verbatim into a
-  // ChannelStreamOutbound and relays it unchanged (no payload inspection).
   rpc DeliverStreamItem (DeliverStreamItemRequest) returns (DeliverStreamItemResponse);
-  // The harness pushes one sub-agent event. The relay sends it unchanged to
-  // every channel stream of the agent.
   rpc DeliverSubAgentEvent (DeliverSubAgentEventRequest) returns (DeliverSubAgentEventResponse);
 }
 
@@ -83,8 +61,6 @@ message DeliverStreamItemResponse {
   bool delivered = 1;
 }
 
-// The harness pushes the assistant reply, or a clear or compact entry, as a
-// ChannelStreamSend separate from the terminal turn-state.
 message DeliverReplyRequest {
   repeated sycophant.common.v1.ContentBlock content = 2;
   reserved 1, 3;
@@ -96,8 +72,6 @@ message DeliverReplyResponse {
   bool delivered = 1;
 }
 
-// The harness pushes a turn-state event. The relay records it as the
-// agent's turn state and sends it to every channel stream of the agent.
 message DeliverTurnStateRequest {
   sycophant.common.v1.TurnStateEvent turn_state = 2;
   reserved 1, 3, 4;

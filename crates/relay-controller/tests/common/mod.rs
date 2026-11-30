@@ -1,6 +1,3 @@
-//! Fixtures shared by the relay-controller integration tests.
-
-// Each test binary uses a subset of these.
 #[allow(dead_code)]
 pub(crate) mod apiserver;
 #[allow(dead_code)]
@@ -13,9 +10,6 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 
 pub(crate) const NAMESPACE: &str = "tenant-acme";
 
-/// One relay-identity ConfigMap, as the user chart renders it: `subject`,
-/// `agents`, and one `handle.<channel>` key per bound handle. A `None`
-/// subject leaves the `subject` key out.
 pub(crate) fn identity_cm(
     name: &str,
     subject: Option<&str>,

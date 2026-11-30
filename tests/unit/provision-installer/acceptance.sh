@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Offline: renders the install policies from the cluster chart, generates each
-# kind's install objects from a command with `kyverno apply`, then runs the
-# generated Job script against stub helm and kubectl. No cluster.
-#
-#   bash tests/unit/provision-installer/acceptance.sh
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -40,7 +35,6 @@ case "$*" in
   *"get deployment"*)
     [ -n "$GET_DEPLOY_EXIT" ] && exit "$GET_DEPLOY_EXIT"
     printf 'deployment.apps/ag-one\n' ;;
-  # The target's two sub-agents, and only under the target's parent label.
   *"get serviceaccounts"*"sycophant.md/parent=$STUB_TARGET"*"-o name"*)
     printf 'serviceaccount/ag-sub-a\nserviceaccount/ag-sub-b\n' ;;
 esac
@@ -54,8 +48,6 @@ SH
 cat >"$WORK/bin/curl" <<'SH'
 #!/bin/sh
 printf 'curl %s\n' "$*" >> "$CALLS"
-# An upload (`-T <file> <url>`) lands in $HOME/store/<path under the agent's
-# folder>, so a case can compare what the store holds with the archive.
 body='' url=''
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -71,8 +63,6 @@ if [ -n "$body" ]; then
 fi
 exit 0
 SH
-# yq-go as the provisioner image ships it, for the job's one call,
-# `yq eval '.' -`: it exits non-zero when stdin is not valid YAML.
 PY=$(python3 -c 'import sys; print(sys.executable)')
 cat >"$WORK/bin/yq" <<SH
 #!$PY
@@ -87,9 +77,6 @@ except yaml.YAMLError as e:
     sys.stderr.write(f"Error: {e}\n")
     sys.exit(1)
 SH
-# BusyBox tar as the provisioner image ships it (v1.37.0), for the job's two
-# calls, `-tvzf FILE` and `-xzf FILE -C DIR`: both strip a leading '/' or
-# '../' with a stderr notice and exit 0; links list with ' -> '.
 cat >"$WORK/bin/tar" <<SH
 #!$PY
 SH
@@ -139,10 +126,10 @@ import base64, io, json, os, re, shutil, subprocess, sys, tarfile, yaml
 
 work = sys.argv[1]
 uid10 = "0a1b2c3d4e"
-TENANT_NS = "tenant-8f6fc2b2f4"
+TENANT_NS = "tenant-b882bba5a1"
 cases = {
     "tenant": {
-        "command": "provision-tenant-8f6fc2b2f4",
+        "command": "provision-tenant-b882bba5a1",
         "command_ns": "sycophant-system",
         "target": "acme", "ns": TENANT_NS
     },
@@ -234,9 +221,6 @@ def run_job(job, helm_exit, get_cm="{}", get_cm_exit="", wrong_uid=False,
         GET_DEPLOY_EXIT=get_deploy_exit,
         STUB_TARGET=target
     )
-    # The stub always returns the command's real uid in its JSON.
-    # ORIG_UID carries it; COMMAND_UID is what the Job
-    # thinks its command's uid is.
     env["ORIG_UID"] = env.get("COMMAND_UID", "")
     if wrong_uid:
         env["COMMAND_UID"] = "wrong-uid-from-a-different-grant"
@@ -246,7 +230,6 @@ def run_job(job, helm_exit, get_cm="{}", get_cm_exit="", wrong_uid=False,
         return rc, [l.split() for l in fh.read().splitlines()]
 
 def refused(job):
-    # The exit code on which the Job's podFailurePolicy fails it at once.
     r = job["spec"]["podFailurePolicy"]["rules"][0]
     return r["onExitCodes"]["values"][0] if r["action"] == "FailJob" else None
 
@@ -282,8 +265,6 @@ def command_deletes(calls, command, ns):
             and any(x in ("configmap", "configmaps", "cm") for x in a)
             and in_ns(a, ns)]
 
-# The per-kind install paths share one script body (the stale-command guard is
-# the shared else branch), so tenant and agent stand for every kind here.
 for kind in ("tenant", "agent"):
     c = cases[kind]
     docs = generated(kind)
@@ -329,8 +310,6 @@ for kind in ("tenant", "agent"):
           else f"rc={rc}, calls={show(calls)}")
 
     if kind != "tenant":
-        # A retry that finds its command gone must not reach helm: empty
-        # values would prune the release.
         rc, calls = run_job(job, 0, gone="1")
         check(f"{kind}: a missing command is refused before helm",
               None if rc == refused(job) and not helms(calls)
@@ -346,8 +325,6 @@ for kind in ("tenant", "agent"):
               None if rc == refused(job) and not helms(calls)
               else f"rc={rc}, calls={show(calls)}")
 
-        # The tenant installer never reads its command (its Role is delete
-        # only); admission refuses a tenant command with no target.
         name = (
             f"{kind}: an empty sycophant.md/target is refused before helm "
             "and leaves its command")
@@ -386,8 +363,6 @@ else:
           None if rc != 0 and not marker_calls(calls, "create")
           else f"rc={rc}, calls={show(calls)}")
 
-# kyverno apply does not emit the base policy's multi-document template, so
-# this reads the rendered policy.
 name = (
     "tenant: the generated Namespace is tenant-<data.tenant> and carries the "
     "chosen name in sycophant.md/target")
@@ -462,7 +437,6 @@ def install_call(kind, get_cm="{}"):
 argv = install_call("tenant") or []
 env = job_env(t_job) if t_job else {}
 hs_file = [argv[i + 1] for i in range(len(argv) - 1) if argv[i] == "-f"]
-# The headscale.* values in tenant.yaml.
 hs_env = {
     "HS_ENABLED": "true", "HS_SERVER_URL": "https://hs.example.com",
     "HS_MAGIC_DNS": "false", "HS_BASE_DOMAIN": "ts.example.com",
@@ -583,8 +557,6 @@ else:
     bad(removes, "no uninstall Job")
     bad(leaves, "no uninstall Job")
 
-# The stub kubectl lists sub-agents ag-sub-a and ag-sub-b under
-# sycophant.md/parent=one.
 def uninstalls(calls, release):
     return [i for i, a in enumerate(calls)
             if a[:2] == ["helm", "uninstall"] and release in a
@@ -728,10 +700,6 @@ else:
                                       "tenant-acme")
               else f"rc={rc}, calls={show(calls)}")
 
-    # Frontmatter is checked before any store call. A file
-    # whose frontmatter is valid YAML is stored byte for byte (the uploader
-    # never strips it); one whose frontmatter never closes or is not YAML
-    # refuses the whole archive, so the current instructions stay.
     def stored(path):
         p = os.path.join(work, "store", path)
         return open(p, "rb").read() if os.path.isfile(p) else None
@@ -859,8 +827,6 @@ def identity_minimal():
 check("the provision-identity ClusterRole has no rules and no aggregation",
       identity_minimal())
 
-# provision-write is static (no aggregationRule), so what it can do in a
-# tenant namespace is exactly the rendered rules.
 def write_scope():
     role = find(cluster, "ClusterRole", "provision-write", None)
     if role is None:

@@ -1,6 +1,4 @@
 {{- if include "sycophant.selfService" . }}
-# A tenant admin's only ConfigMap in sycophant-system is a labelled tenant
-# command. The operator keeps its own grants there.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -19,11 +17,11 @@ spec:
         operations: ["CREATE"]
         resources: ["configmaps"]
   matchConditions:
-    - name: sender-is-a-tenant-admin-not-the-operator
+    - name: sender-is-a-tenant-admin-not-the-sysadmin
       expression: >-
         has(request.userInfo.groups) &&
         '{{ include "sycophant.tenantAdminGroup" . }}' in request.userInfo.groups &&
-        request.userInfo.?username.orValue('') != '{{ .Values.selfService.operator }}'
+        request.userInfo.?username.orValue('') != '{{ .Values.selfService.sysadmin }}'
   validations:
     - expression: >-
         has(object.metadata.name) &&

@@ -1,14 +1,5 @@
 apiVersion: v2
 name: sycophant-cluster
-description: |
-  Sycophant cluster-wide platform install. Ships once per cluster:
-  Kyverno security policy, ValidatingAdmissionPolicy, shared
-  ClusterRoles, and the Kyverno generators that wire each tenant
-  namespace into the framework's security model.
-
-  After this is installed, an admitted provision command triggers a
-  scoped, ephemeral Job that runs the separate `sycophant-tenant` chart
-  into the new tenant namespace.
 version: 0.1.0
 appVersion: "0.1.0"
 kubeVersion: ">=1.30.0-0"

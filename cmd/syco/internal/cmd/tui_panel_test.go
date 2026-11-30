@@ -1,5 +1,3 @@
-// The tests in this file cover the input panel and the line under it.
-
 package cmd
 
 import (
@@ -71,8 +69,6 @@ func TestTUIChatLayoutPanelSitsAboveTheFooterFullWidthWithTheInputAndInfoRow(t *
 	const height = 12
 	_, d, s := connectedTUI(t)
 	d.update(tea.WindowSizeMsg{Width: 80, Height: height})
-	// The first message leaves the start screen for the chat layout; it
-	// shows at its turn start.
 	d.send("UserFillFirstAuk")
 	d.startTurn(s, "msg-fill", "UserFillFirstAuk")
 	d.finishTurn(s, "msg-fill")
@@ -84,7 +80,6 @@ func TestTUIChatLayoutPanelSitsAboveTheFooterFullWidthWithTheInputAndInfoRow(t *
 		t.Fatalf("view is %d lines, want the screen's %d:\n%s", len(lines), height, v)
 	}
 	top := panelTop(t, lines)
-	// top padding, the input row, a blank row, the info line.
 	if want := height - 2 - 4; top != want {
 		t.Fatalf("panel starts at line %d, want %d:\n%s", top, want, v)
 	}

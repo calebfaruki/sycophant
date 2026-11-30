@@ -1,9 +1,3 @@
-//! A tool call's processes die with the call. The runtime starts each call's
-//! child in its own process group and kills the whole group when the call ends,
-//! however it ends, so a process the tool left running in the background never
-//! outlives the call into a warm pod's next one. Other calls' groups are left
-//! alone.
-
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
@@ -44,8 +38,6 @@ async fn wait_dead(pid: &str, what: &str) {
     }
 }
 
-/// The dispatcher exits while a background process it started still holds its
-/// stdout. The call still ends, and the background process is dead.
 #[tokio::test]
 async fn a_finished_call_kills_its_background_process_and_does_not_hang() {
     let (tx, mut rx) = mpsc::channel(64);
@@ -72,8 +64,6 @@ async fn a_finished_call_kills_its_background_process_and_does_not_hang() {
     .await;
 }
 
-/// The same for a builtin: the Shell tool's command exits while its background
-/// process holds the output pipe.
 #[tokio::test]
 async fn a_finished_shell_builtin_kills_its_background_process_and_does_not_hang() {
     let dir = tempfile::tempdir().unwrap();
@@ -97,8 +87,6 @@ async fn a_finished_shell_builtin_kills_its_background_process_and_does_not_hang
     wait_dead(&pid, "the Shell call's background process is still running").await;
 }
 
-/// Closing the call's stream, by cancel or by the receiver going away, kills
-/// the background process, not only the dispatcher.
 #[tokio::test]
 async fn a_closed_call_stream_kills_its_background_process() {
     for by_cancel in [true, false] {
@@ -146,8 +134,6 @@ async fn a_closed_call_stream_kills_its_background_process() {
     }
 }
 
-/// Two calls run at once in one warm pod. When one ends, its group dies and the
-/// other call's process keeps running.
 #[tokio::test]
 async fn ending_one_call_leaves_a_concurrent_calls_process_running() {
     let (kept_tx, mut kept_rx) = mpsc::channel(64);

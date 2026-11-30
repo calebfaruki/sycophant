@@ -1,9 +1,3 @@
-# Each key is the agent command's own key. An agent may name only a model and
-# toolsets already installed. Every call of a toolset gets all of that toolset's
-# Secrets. demo-ssh-key lands where ssh expects it, and with no egress key no
-# network hole opens. A Secret stores its value under a key named after the
-# Secret itself. An optional `egress.<toolset>: <domain>,<domain>` opens exactly
-# those domains, no subdomains.
 agent:
   name: hello-world
   tenant: hello-world

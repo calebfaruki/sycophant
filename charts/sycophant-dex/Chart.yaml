@@ -1,21 +1,5 @@
 apiVersion: v2
 name: sycophant-dex
-description: |
-  Bundled OIDC issuer, a thin wrapper over the upstream dexidp Dex chart.
-  Sycophant's zero-config default identity provider, sibling to
-  sycophant-cluster and sycophant-tenant. Swap it by pointing the cluster
-  chart's idp trust contract at another issuer and not installing this.
-
-  It is coupled to the cluster only by config value (issuer URL and CA), with
-  no dex.enabled subchart flag: selection is install-or-not. The chart ships
-  no client and no user; `sycoadm setup` supplies the public `sycophant-cluster`
-  client and the operator's static password at install. Its password store
-  proves identity, which is all the per-identity model needs from an IdP.
-
-  The wrapper adds a CiliumNetworkPolicy that fences the plaintext OIDC
-  listener the upstream chart forces open, and passes rbac.createClusterScoped
-  so Dex self-creates its storage CRDs (including the SigningKey the JWKS is
-  served from).
 version: 0.1.0
 appVersion: "2.46.1"
 dependencies:

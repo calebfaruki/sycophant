@@ -1,28 +1,6 @@
-{{/*
-Per-agent materialization for the agent its provision command
-installs. The workspace PVC is mounted by harness-spawned tool jobs (RW).
-The harness owns a SEPARATE conversation-history PVC (tool jobs never mount
-it, so the untrusted runtime can't forge history). Instructions content (AGENTS.md,
-agents, skills) is synced at pod start by an init container from this
-agent's object-storage folder into an emptyDir the serving container
-mounts read-only and reads in-process. The init container presents the pod's
-own projected service-account token to the store, which scopes the read to
-the folder named by the token's subject. The token is mounted into the init
-container ONLY; the serving container holds no token for the store.
-
-The harness runs on the kubelet-default runtime. The Kyverno mutate
-stamps runtimeClassName=gvisor on capability-job pods only, so it is
-intentionally not set here.
-
-The token audiences below copy HARNESS_RELAY_AUDIENCE and
-HARNESS_DISPATCH_AUDIENCE from `crates/shared/src/auth.rs`.
-*/}}
 {{- $name := .Values.name }}
 {{- $m := .Values.command }}
 {{- $sync := include "sycophant.syncEnv" $ | fromYaml }}
-{{- /*
-A sub-agent has no volumes, no Deployment and no relay Service of its own.
-*/}}
 {{- if not $m.parent }}
 ---
 apiVersion: v1
@@ -31,7 +9,6 @@ metadata:
   name: ag-{{ $name }}-workspace
   namespace: {{ $.Release.Namespace }}
   annotations:
-    # Survive `helm uninstall` — irreplaceable user data (agent workspace files).
     helm.sh/resource-policy: keep
   labels:
     {{- include "sycophant.agentLabels" (dict "context" $ "name" $name) | nindent 4 }}
@@ -45,16 +22,12 @@ spec:
     requests:
       storage: {{ $m.storage | default "1Gi" | quote }}
 ---
-# Conversation history, owned solely by the harness. Separate from
-# the workspace data claim on purpose: tool jobs mount that claim RW, and the
-# untrusted runtime must not be able to forge/overwrite conversation log.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: ag-{{ $name }}-conversation
   namespace: {{ $.Release.Namespace }}
   annotations:
-    # Survive `helm uninstall` — irreplaceable conversation history.
     helm.sh/resource-policy: keep
   labels:
     {{- include "sycophant.agentLabels" (dict "context" $ "name" $name) | nindent 4 }}
@@ -78,9 +51,6 @@ metadata:
     sycophant.md/agent: {{ $name }}
 spec:
   replicas: 1
-  # RWO PVC consumed by tool jobs co-located with this harness;
-  # rolling updates would briefly race two harnesses. Recreate
-  # keeps the contract simple.
   strategy:
     type: Recreate
   selector:
@@ -109,15 +79,6 @@ spec:
         fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
-      # Sync this agent's instructions folder from object storage into the
-      # instructions emptyDir the serving container mounts read-only. Runs on every
-      # pod start against a fresh emptyDir, so the tree is re-fetched each boot.
-      # The folder is keyed by this pod's token subject,
-      # system:serviceaccount:<namespace>:ag-<name>, and the store grants that
-      # token read on that folder only. The token is mounted HERE ONLY; the
-      # serving container holds no token for the store. securityContext matches
-      # the serving container (the cluster-wide initContainer gate enforces these
-      # anyway).
       initContainers:
         - name: instructions-sync
           image: "{{ $.Values.harness.image }}:{{ $.Values.harness.tag }}"
@@ -127,14 +88,10 @@ spec:
             allowPrivilegeEscalation: false
             capabilities:
               drop: [ALL]
-          # The pod VAP requires every container in a harness pod (init included)
-          # to set cpu + memory limits. The sync of the instruction tree is
-          # light, so fixed modest limits suffice.
           resources:
             limits:
               cpu: "250m"
               memory: "128Mi"
-          # rclone from the harness image, called directly. No shell.
           command: ["/bin/rclone"]
           args: ["sync", {{ $sync.INSTRUCTIONS_SOURCE | quote }}, {{ printf "/etc/instructions/%s" $name | quote }}]
           env:
@@ -160,15 +117,12 @@ spec:
               memory: "256Mi"
           env:
             - { name: RELAY_GATEWAY_ADDR, value: "http://relay-controller:9090" }
-            # The image of every sub-agent's harness Job. Admission requires
-            # it to equal this container's image.
             - { name: HARNESS_IMAGE, value: "{{ $.Values.harness.image }}:{{ $.Values.harness.tag }}" }
             {{- range $k, $v := include "sycophant.harnessEnv" $ | fromYaml }}
             - { name: {{ $k }}, value: {{ $v | quote }} }
             {{- end }}
           ports:
             - { name: healthz, containerPort: 8080 }
-            # Relay-facing forward surface (HarnessControl): relay-controller only.
             - { name: relay-fwd, containerPort: 9091 }
           readinessProbe:
             httpGet: { path: /healthz, port: healthz }
@@ -184,11 +138,6 @@ spec:
             - { name: harness-relay-auth,     mountPath: /var/run/secrets/harness/relay,   readOnly: true }
             - { name: harness-dispatch-auth,  mountPath: /var/run/secrets/harness/dispatch, readOnly: true }
             - { name: conversation-data,          mountPath: /var/lib/harness }
-            # Read-only instructions volume. The harness reads AGENTS.md / agents /
-            # skills from INSTRUCTIONS_ROOT/AGENT_NAME. It is an emptyDir the init
-            # container populated from object storage — no hostPath, no PV — so
-            # the pod-hardening-vap hostPath ban holds and the serving container
-            # mounts no token for the store.
             - { name: instructions-{{ $name }}, mountPath: {{ printf "/etc/instructions/%s" $name | quote }}, readOnly: true }
             - name: scheduling
               mountPath: /etc/sycophant/scheduling
@@ -202,7 +151,6 @@ spec:
                   path: token
                   audience: harness.relay.sycophant.md
                   expirationSeconds: 3600
-        # The token this harness presents when it attaches to its dispatches.
         - name: harness-dispatch-auth
           projected:
             sources:
@@ -213,17 +161,10 @@ spec:
         - name: conversation-data
           persistentVolumeClaim:
             claimName: ag-{{ $name }}-conversation
-        # Instructions content lands here from the init-container object-storage sync.
-        # emptyDir (not a PV/hostPath): a fresh, empty tree each pod start that
-        # the sync fills and the serving container reads read-only.
         - name: instructions-{{ $name }}
           emptyDir: {}
-        # Writable scratch for the sync client's config/tmp under
-        # readOnlyRootFilesystem. Never mounted by the serving container.
         - name: instructions-sync-scratch
           emptyDir: {}
-        # The pod's own token for the store, audience sycophant-objectstore,
-        # mounted by the init container only.
         - name: objectstore-token
           projected:
             sources:
@@ -236,8 +177,6 @@ spec:
             name: toolset-scheduling
         {{- include "sycophant.projectedKubeApiToken.volume" $ | nindent 8 }}
 ---
-# Per-agent Service the relay gateway forwards each HarnessControl RPC to.
-# Selector targets the per-agent harness Deployment by the agent label.
 apiVersion: v1
 kind: Service
 metadata:
@@ -255,10 +194,6 @@ spec:
   ports:
     - { name: relay-fwd, port: 9091, targetPort: relay-fwd }
 ---
-# Headless Service for this agent's sub-agents' harnesses: one record per
-# ready pod, `<sub>-<id>.ag-<name>-dispatch.<ns>.svc.cluster.local`, where the
-# pod's hostname is `<sub>-<id>`. The agent's harness attaches to each record
-# and, after a restart, lists them all with one SRV query.
 apiVersion: v1
 kind: Service
 metadata:
@@ -278,12 +213,6 @@ spec:
     - { name: dispatch, port: 9092, targetPort: 9092 }
 {{- end }}
 ---
-# Per-agent headless Service publishing one per-pod DNS record per
-# capability-job pod: `<pod-hostname>.<this-service>.<ns>.svc.cluster.local`,
-# where the pod's hostname is its call id. clusterIP: None makes it headless, so
-# the harness dials each pod directly rather than a load-balanced VIP. The
-# selector matches this agent's capability-job pods; the harness stamps the
-# hostname and subdomain on each Job so the record resolves once the pod is Ready.
 apiVersion: v1
 kind: Service
 metadata:

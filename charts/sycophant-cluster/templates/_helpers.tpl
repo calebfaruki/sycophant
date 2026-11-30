@@ -1,14 +1,3 @@
-{{/*
-Guard for the Kyverno policies. The cluster chart always renders them; this
-helper only fails loudly when the Kyverno CRDs are absent, so a Kyverno-less
-cluster errors at install instead of silently shipping without the
-tenant-isolation policies. `fail` fires on `include`, so the guard cannot be
-bypassed. Installing the Kyverno controller is a cluster prerequisite the
-operator or the quickstart bundle handles, not a chart values knob.
-
-The probe is ValidatingPolicy because the CEL types arrived after the legacy
-ones: a cluster whose CRDs predate it cannot serve any policy this chart ships.
-*/}}
 {{- define "sycophant.renderKyverno" -}}
 {{- if not (.Capabilities.APIVersions.Has "policies.kyverno.io/v1/ValidatingPolicy") -}}
 {{- fail "the Kyverno CRDs are absent (policies.kyverno.io/v1/ValidatingPolicy not found). Install the kyverno-crds chart (or run `sycoadm setup`, which installs Kyverno) before installing sycophant-cluster." -}}
@@ -16,11 +5,6 @@ ones: a cluster whose CRDs predate it cannot serve any policy this chart ships.
 true
 {{- end -}}
 
-{{/*
-Command contract: a provision, reap or suspend command is a ConfigMap carrying
-the label below, whose name selects the reactor. The tenant prefix keeps every
-provisioned namespace out of the reserved ones.
-*/}}
 {{- define "sycophant.commandLabel" -}}sycophant.md/command{{- end -}}
 {{- define "sycophant.provisionCommandName" -}}provision-tenant{{- end -}}
 {{- define "sycophant.agentProvisionCommandName" -}}provision-agent{{- end -}}
@@ -35,13 +19,6 @@ provisioned namespace out of the reserved ones.
 {{- define "sycophant.targetAnnotation" -}}sycophant.md/target{{- end -}}
 {{- define "sycophant.ownerMarkerName" -}}provision-tenant-owner{{- end -}}
 
-{{/*
-The capability job gate's creating identity, shared by its mutate and its
-validate so the two cannot drift onto different notions of "the agent".
-
-The creator is a harness (sycophant.harnessCreatorCondition) and the Job is not
-a dispatch Job. Any other Job falls through.
-*/}}
 {{- define "sycophant.capabilityJobGateIdentity" -}}
 matchConditions:
   {{- include "sycophant.harnessCreatorCondition" . | nindent 2 }}
@@ -62,11 +39,6 @@ variables:
     expression: "variables.containers + variables.initContainers"
 {{- end -}}
 
-{{/*
-The dispatch gate's creating identity, shared by its mutate and its validate.
-The creator is agent `ag-<agent>`'s harness, the Job is a dispatch Job, and it
-runs as sub-agent `ag-<sub>` at hostname `<sub>-<id>`.
-*/}}
 {{- define "sycophant.dispatchJobGateIdentity" -}}
 matchConditions:
   {{- include "sycophant.harnessCreatorCondition" . | nindent 2 }}
@@ -92,7 +64,6 @@ variables:
         ? variables.hostname.substring(size(variables.sub) + 1) : ""
 {{- end -}}
 
-{{/* What both Job gates match: a Job create in a tenant namespace. */}}
 {{- define "sycophant.tenantJobCreateMatch" -}}
 matchConstraints:
   namespaceSelector:
@@ -105,9 +76,6 @@ matchConstraints:
       resources: ["jobs"]
 {{- end -}}
 
-{{/*
-The creator is a ServiceAccount `ag-<agent>` in the namespace it writes to.
-*/}}
 {{- define "sycophant.harnessCreatorCondition" -}}
 - name: creator-is-a-harness-in-this-namespace
   expression: >-
@@ -116,7 +84,6 @@ The creator is a ServiceAccount `ag-<agent>` in the namespace it writes to.
       && parseServiceAccount(request.userInfo.username).Name.startsWith("ag-")
 {{- end -}}
 
-{{/* Match for the reactors on the tenant provision command in sycophant-system. */}}
 {{- define "sycophant.provisionCommandSystemMatchConstraints" -}}
 matchConstraints:
   namespaceSelector:
@@ -141,60 +108,25 @@ matchConditions:
 app.kubernetes.io/part-of: sycophant
 {{- end -}}
 
-{{/*
-`sycophant.labels` without `part-of`, for the one resource that carries a
-different one: the generated tenant Namespace is `part-of: sycophant-tenant`,
-which is the label every tenant-scoped policy triggers on. Emitting both would
-be a duplicate mapping key, which a generate template is parsed strictly enough
-to reject.
-*/}}
 {{- define "sycophant.baseLabels" -}}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
-{{/* The IdP user prefix the apiserver stamps on an OIDC identity, `<issuer>#`. */}}
 {{- define "sycophant.idpUserPrefix" -}}{{ .Values.idp.issuer }}#{{- end -}}
 
-{{/* Non-empty when the self-service setting is on. */}}
 {{- define "sycophant.selfService" -}}
 {{- if .Values.selfService.enabled -}}
-{{- $operator := .Values.selfService.operator | default "" -}}
-{{- if not (hasPrefix (include "sycophant.idpUserPrefix" .) $operator) -}}
-{{- fail (printf "selfService.operator must be set and start with the IdP issuer prefix %s" (include "sycophant.idpUserPrefix" .)) -}}
+{{- $sysadmin := .Values.selfService.sysadmin | default "" -}}
+{{- if not (hasPrefix (include "sycophant.idpUserPrefix" .) $sysadmin) -}}
+{{- fail (printf "selfService.sysadmin must be set and start with the IdP issuer prefix %s" (include "sycophant.idpUserPrefix" .)) -}}
 {{- end -}}
 true
 {{- end -}}
 {{- end -}}
 
-{{/* The group the apiserver puts every configured-issuer login in. */}}
 {{- define "sycophant.tenantAdminGroup" -}}sycophant:tenant-admins{{- end -}}
 
-{{- /*
-One single-shot install per provision command. The stack policy stamps a
-ServiceAccount and a Job in sycophant-system. The Job runs its kind's script
-with the ServiceAccount's projected token. The ServiceAccount lives outside the
-tenant namespace, so it stays an external caller to the tenant-scoped write
-protections and needs no exemption from them.
-
-The grant policy binds that ServiceAccount to its kind's ClusterRole in the
-tenant namespace, so RBAC bounds its reach to that one namespace. It is a
-separate policy because its target namespace may not exist yet (the tenant
-provision command's sibling reactor creates it), and its retry must never
-re-apply the Job, whose spec.selector is immutable.
-
-Every generated object is named `provision-<kind>-<uid10>`, from the provision
-command's uid, so a re-created command never collides with an earlier run's
-Job, even within its TTL.
-
-The tenant provision command lives in sycophant-system, every other in the
-tenant namespace it targets. Only the tenant chart can render the Namespace, and
-its install forces namespace.create=false so a provision command cannot manage
-it. Only the tenant install takes ownership of existing objects.
-
-Provision commands are one-shot: once its script succeeds the Job deletes its
-command. A failed install exits first and leaves the command in place.
-*/ -}}
 {{- define "sycophant.provisionInstallerMatch" -}}
 {{- $ctx := .ctx -}}
 {{- if eq .kind "tenant" -}}
@@ -213,8 +145,6 @@ matchConstraints:
       apiVersions: ["v1"]
       operations: {{ .operations | default (list "CREATE" "UPDATE") | toJson }}
       resources: ["configmaps"]
-# resourceNames cannot hold a prefix, so the apiserver drops a foreign provision
-# command here before Kyverno is called.
 matchConditions:
   - name: command-name-is-a-{{ .prefix | default .kind }}-command
     expression: >-
@@ -257,11 +187,6 @@ variables:
   readOnly: true
 {{- end -}}
 
-{{- /*
-The ServiceAccount and Job a lifecycle reactor stamps in sycophant-system, both
-named `<name>-<uid10>` and labelled component `<name>`. Params: ctx, name, script. Rendered at zero
-indent inside a CEL-interpolated generate template.
-*/ -}}
 {{- define "sycophant.provisionerJob" -}}
 {{- $ctx := .ctx -}}
 apiVersion: v1
@@ -284,8 +209,6 @@ metadata:
     app.kubernetes.io/component: {{ .name }}
 spec:
   backoffLimit: 4
-  # A script refuses its command with refuse, which exits 42. A refusal fails
-  # the same way on every attempt, so it fails the Job at once.
   podFailurePolicy:
     rules:
       - action: FailJob
@@ -324,8 +247,6 @@ spec:
           env:
             - name: HOME
               value: /tmp
-            # Release state lives in ConfigMaps, which the
-            # provision-write role can read; Secrets are write-only.
             - name: HELM_DRIVER
               value: configmap
             - name: TENANT
@@ -365,12 +286,10 @@ spec:
         {{- include "sycophant.projectedKubeApiToken.volume" . | nindent 8 }}
 {{- end -}}
 
-{{- /* The release name prefix a capability install uses for its kind. */ -}}
 {{- define "sycophant.releasePrefix" -}}
 {{- get (dict "agent" "ag" "toolset" "ts" "inference" "inf" "user" "user" "channel" "ch") . -}}
 {{- end -}}
 
-{{- /* Read the command into CM; stop if it is gone or was replaced. */ -}}
 {{- define "sycophant.commandFetch" -}}
 CM="$(kubectl get configmap "$COMMAND" -n "$TENANT" -o json --ignore-not-found)" \
   || { echo "could not read command $COMMAND; this attempt is retried" >&2; exit 1; }
@@ -378,19 +297,11 @@ CM_UID="$(printf '%s' "$CM" | jq -r '.metadata.uid')"
 [ "$CM_UID" = "$COMMAND_UID" ] || refuse "command $COMMAND was deleted or replaced (uid '$CM_UID' != $COMMAND_UID); this attempt is stale"
 {{- end -}}
 
-{{- /*
-The target of the command in CM, from its sycophant.md/target annotation; the
-name is only its hash.
-*/ -}}
 {{- define "sycophant.commandTarget" -}}
 TARGET="$(printf '%s' "$CM" | jq -r '.metadata.annotations["{{ include "sycophant.targetAnnotation" . }}"] // ""')"
 [ -n "$TARGET" ] || refuse "command $COMMAND carries no {{ include "sycophant.targetAnnotation" . }}; nothing was changed"
 {{- end -}}
 
-{{- /*
-The release name suffix for a kind: the target, except a user's, which keeps
-the ten hex of its command name (the subject is no name).
-*/ -}}
 {{- define "sycophant.releaseName" -}}
 {{- if eq .kind "user" -}}
 NAME="${COMMAND##*-}"
@@ -400,13 +311,11 @@ NAME="$TARGET"
 {{- end }}
 {{- end -}}
 
-{{- /* The install script for one kind; see sycophant.provisionInstaller. */ -}}
 {{- define "sycophant.provisionInstallScript" -}}
 {{- $ctx := .ctx -}}
 {{- $kind := .kind -}}
 set -eu
 {{- if eq $kind "tenant" }}
-# The sibling reactor creates the Namespace from the same provision command.
 for i in $(seq 1 60); do
   kubectl get namespace "$TENANT" >/dev/null 2>&1 && break
   sleep 2
@@ -416,9 +325,6 @@ cat > /tmp/idp-ca.pem <<'IDPCA'
 {{ $ctx.Values.idp.certificateAuthority }}
 IDPCA
 {{- end }}
-# Build headscale values file from CEL-injected env vars. jq --arg escapes
-# all values; empty keys are omitted so the tenant chart's defaults hold.
-# Booleans are converted from the string "true"/"false" to JSON native booleans.
 jq -n \
   --arg enabled    "$HS_ENABLED" \
   --arg serverUrl  "$HS_SERVER_URL" \
@@ -452,18 +358,10 @@ helm upgrade --install "$TENANT" {{ $ctx.Values.provisioner.chartsDir }}/sycopha
   -f /tmp/hs-values.yaml \
   --take-ownership \
   --timeout 10m
-# The owner grant fires on this marker's CREATE. Delete then create gives it a
-# new uid on every run: Kyverno leaves a grant made under an earlier marker
-# alone and recreates one that is missing.
 kubectl delete configmap {{ include "sycophant.ownerMarkerName" $ctx }} -n "$TENANT" --ignore-not-found --wait
 kubectl create configmap {{ include "sycophant.ownerMarkerName" $ctx }} -n "$TENANT"
 kubectl delete configmap "$COMMAND" -n sycophant-system
 {{- else }}
-# The provision command's flat data rides into the chart verbatim as
-# .Values.command. Read by plain assignment so a missing command (deleted
-# under a retry) stops the install: helm given empty values would prune the
-# release.
-# Read the command in one get: uid, data and (for user) the write time.
 {{ include "sycophant.commandFetch" . }}
 {{ include "sycophant.releaseName" (dict "kind" $kind) }}
 DATA="$(printf '%s' "$CM" | jq -c '.data // {}')"
@@ -550,7 +448,6 @@ spec:
           {{- end }}
 {{- end -}}
 
-{{- /* A RoleBinding named `<name>-<uid10>`, labelled component `<name>`, for the reactor's ServiceAccount. */ -}}
 {{- define "sycophant.provisionerBinding" -}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -571,10 +468,6 @@ roleRef:
   name: {{ .role }}
 {{- end -}}
 
-{{- /*
-The uninstall script for one kind; see sycophant.provisionUninstaller.
-beforeUninstall (optional) runs once NAME is set, before the release goes.
-*/ -}}
 {{- define "sycophant.provisionUninstallScript" -}}
 set -eu
 {{ include "sycophant.commandFetch" . }}
@@ -586,15 +479,6 @@ helm uninstall "{{ include "sycophant.releasePrefix" .kind }}-$NAME" -n "$TENANT
 kubectl delete configmap "$COMMAND" -n "$TENANT"
 {{- end -}}
 
-{{- /*
-One single-shot uninstall per reap command `reap-<kind>-<10hex>` in a tenant
-namespace. The ServiceAccount and Job `uninstall-<kind>-<uid10>` live in
-sycophant-system. The RoleBinding of the same name binds them to the kind's
-ClusterRole in the reap command's namespace. The Job reads the target from the
-reap command, runs its kind's script, then deletes the reap command. A failed
-run exits first and leaves the command in place. The ServiceAccount and
-RoleBinding carry the cleanup label, so Kyverno deletes them.
-*/ -}}
 {{- define "sycophant.provisionUninstaller" -}}
 {{- $ctx := .ctx -}}
 {{- $kind := .kind -}}

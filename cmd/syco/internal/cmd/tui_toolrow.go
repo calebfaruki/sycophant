@@ -18,8 +18,6 @@ const (
 	toolStopped
 )
 
-// toolStateOf is the row state outcome gives, and false when outcome says
-// nothing of how the call went.
 func toolStateOf(outcome commonpb.ToolOutcome) (toolState, bool) {
 	switch outcome {
 	case commonpb.ToolOutcome_TOOL_OUTCOME_DONE:
@@ -38,8 +36,6 @@ type toolRow struct {
 	state toolState
 }
 
-// toolArgField names, for each tool the harness and the stock toolsets
-// define, the input field that says what the call touched.
 var toolArgField = map[string]string{
 	"Shell":            "command",
 	"Read":             "file_path",

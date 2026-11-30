@@ -17,8 +17,6 @@ pub(crate) fn run_passthrough(cmd: &str, args: &[&str]) -> Result<(), String> {
     }
 }
 
-/// `run_passthrough` with the working directory set to `dir`. Image builds use
-/// relative paths (`build/Dockerfile`, `.`, `images/…`) resolved from the repo.
 pub(crate) fn run_passthrough_in(dir: &Path, cmd: &str, args: &[&str]) -> Result<(), String> {
     let status = Command::new(cmd)
         .current_dir(dir)
@@ -36,8 +34,6 @@ pub(crate) fn run_passthrough_in(dir: &Path, cmd: &str, args: &[&str]) -> Result
     }
 }
 
-/// `run_passthrough` in a new process group, so a terminal Ctrl-C does not
-/// reach the child and it always runs to the end.
 pub(crate) fn run_passthrough_own_group(cmd: &str, args: &[&str]) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
     let status = Command::new(cmd)
@@ -99,7 +95,6 @@ pub(crate) fn run_stdin(cmd: &str, args: &[&str], input: &str) -> Result<(), Str
     }
 }
 
-/// `run_stdin` that returns the raw stdout bytes.
 pub(crate) fn run_stdin_bytes(cmd: &str, args: &[&str], input: &str) -> Result<Vec<u8>, String> {
     use std::io::Write;
     let mut child = Command::new(cmd)

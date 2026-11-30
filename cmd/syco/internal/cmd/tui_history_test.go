@@ -1,5 +1,3 @@
-// The tests in this file cover recalling sent messages.
-
 package cmd
 
 import (
@@ -50,9 +48,7 @@ func TestTUIUpAndDownMoveBetweenInputLinesAndBrowseOnlyFromTheEnds(t *testing.T)
 	d.update(keyPress(tea.KeyDown))
 	d.wantInput("Down past the newest", "DraftTopFinch\nDraftBottomRobin")
 
-	// A recalled multi-line message: Down from its top line moves the
-	// cursor; Down from its bottom line browses forward.
-	d.enter() // Enter sends the restored draft.
+	d.enter()
 	d.update(keyPress(tea.KeyUp))
 	d.wantInput("Up on an empty input", "DraftTopFinch\nDraftBottomRobin")
 	d.update(keyPress(tea.KeyDown))

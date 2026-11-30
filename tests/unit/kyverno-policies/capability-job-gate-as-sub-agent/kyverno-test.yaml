@@ -2,9 +2,6 @@ apiVersion: cli.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: capability-job-gate-as-sub-agent
-# The creator is sub-agent `sub`, whose ServiceAccount names agent `research`
-# as its parent. Its tool Jobs mount the parent's workspace volume and only
-# the sub-agent's own Secrets.
 policies:
   - ../capability-job-gate-as-harness/policy.yaml
 resources:

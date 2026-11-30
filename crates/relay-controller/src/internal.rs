@@ -1,9 +1,3 @@
-//! `RelayInternal` service — the in-cluster-only surface.
-//!
-//! Reachable only by SA-token holders. The harness dials `Subscribe`,
-//! the server-request methods, and the `Deliver*` pushes. The listener
-//! verifies the bearer SA token via TokenReview before any handler runs.
-
 use std::sync::Arc;
 
 use proto_common::{
@@ -21,17 +15,11 @@ use tonic::{Request, Response, Status};
 
 use crate::state::GatewayState;
 
-/// Default server-side wait cap for `SendServerRequestAndAwait` when the
-/// caller passes 0.
 const DEFAULT_AWAIT_SECS: u32 = 30;
-/// Hard ceiling for the caller-supplied wait cap.
 const MAX_AWAIT_SECS: u32 = 300;
 
 pub struct InternalService {
     state: Arc<GatewayState>,
-    /// Verifies the inbound SA token via TokenReview. `None` → no kube
-    /// client is available and every authed RPC fails closed with
-    /// FailedPrecondition.
     verifier: Option<Arc<dyn TokenVerifier>>,
 }
 
@@ -40,8 +28,6 @@ impl InternalService {
         Self { state, verifier }
     }
 
-    /// Verify the caller's SA token and return its agent. The internal
-    /// listener authenticates by the bearer SA token alone.
     async fn verify_caller<T>(&self, request: &Request<T>) -> Result<String, Status> {
         let verifier = self.verifier.as_ref().ok_or_else(|| {
             Status::failed_precondition(
@@ -244,8 +230,6 @@ impl RelayInternal for InternalService {
         let Some(item) = req.item else {
             return Err(Status::invalid_argument("item required"));
         };
-        // Pure relay: wrap the StreamItem verbatim, no payload inspection or
-        // collapsing. The harness is the sole egress authority.
         let frame = ChannelStreamOutbound {
             command: Some(channel_stream_outbound::Command::StreamItem(item)),
         };
@@ -254,8 +238,6 @@ impl RelayInternal for InternalService {
     }
 }
 
-/// Clamp the caller-supplied wait cap: 0 → default; otherwise capped at
-/// the ceiling. Extracted so the clamping is unit-testable.
 fn clamp_await_secs(requested: u32) -> u32 {
     if requested == 0 {
         DEFAULT_AWAIT_SECS
@@ -272,9 +254,6 @@ mod tests {
 
     use crate::state::test_support::{make_state, mint_person};
 
-    /// Stub verifier that always authenticates the caller as a fixed
-    /// agent, so handler tests exercise the post-auth path without a
-    /// kube client.
     struct FixedVerifier(String);
 
     #[async_trait]
@@ -302,8 +281,6 @@ mod tests {
         assert_eq!(clamp_await_secs(42), 42);
     }
 
-    /// `subscribe` returns a streaming `Response` whose Ok variant is not
-    /// `Debug`, so `unwrap_err` won't compile. Extract the error directly.
     fn subscribe_err(
         result: Result<Response<<InternalService as RelayInternal>::SubscribeStream>, Status>,
     ) -> Status {
@@ -327,7 +304,6 @@ mod tests {
     #[tokio::test]
     async fn subscribe_missing_bearer_token_is_permission_denied() {
         let service = service_for(make_state(), "ag");
-        // No authorization metadata.
         let err = subscribe_err(service.subscribe(Request::new(SubscribeRequest {})).await);
         assert_eq!(err.code(), tonic::Code::PermissionDenied);
         assert!(
@@ -537,8 +513,6 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(8);
         let _id = mint_person(&state, "subject-ag", "ag", tx).await;
         let service = service_for(state, "ag");
-        // A tool-use start frame with a distinctive envelope; the gateway must
-        // forward the StreamItem's bytes unchanged (no inspection/collapsing).
         let item = StreamItem {
             event_id: "ev-1".into(),
             item_id: "tc-1".into(),
@@ -560,7 +534,6 @@ mod tests {
         let frame = rx.recv().await.unwrap();
         match frame.command {
             Some(channel_stream_outbound::Command::StreamItem(got)) => {
-                // Round-trip unchanged: the relayed item equals the input.
                 assert_eq!(got, item);
             }
             other => panic!("expected StreamItem command, got {other:?}"),
@@ -571,11 +544,8 @@ mod tests {
     async fn deliver_stream_item_fans_out_to_agent_not_cross_agent() {
         let state = make_state();
         let (tx_other, mut rx_other) = mpsc::channel(4);
-        // Channel stream owned by "other" agent.
         let _id = mint_person(&state, "subject-other", "other", tx_other).await;
         let service = service_for(state, "ag");
-        // Verifier authenticates as "ag", so fan-out goes to "ag" channel streams only.
-        // There are none, so nothing is delivered.
         let resp = service
             .deliver_stream_item(authed(DeliverStreamItemRequest {
                 item: Some(proto_common::StreamItem::default()),

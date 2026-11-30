@@ -1,27 +1,4 @@
 #!/usr/bin/env bash
-# Single-command end-to-end test for sycophant.
-#
-# It installs every piece through sycoadm from the
-# example values files under examples/sycoadm, drives the app path over the
-# run's tailnet with the operator's Dex token (syco CLI), and runs the Step 6
-# security assertions. Unattended apart from one sudo prompt for the tailnet
-# join.
-#
-# By default reuses an existing k3d cluster and its loaded images, running only
-# the phases that prove the cluster works. Pass --clean to delete+recreate the
-# cluster and rebuild + load all images from scratch. With no cluster present,
-# the first run bootstraps once regardless of --clean.
-#
-# Usage:
-#   scripts/e2e.sh [--clean]
-#
-# Optional env: the SYCO_* inputs `sycoadm setup` and the tenant commands
-#   read (see "sycoadm inputs" below), and SYCO_PASSWORD, GGUF_PATH and
-#   LLAMA_SERVER_REF (lib/local-cluster.sh).
-#   sycoadm's config root is SYCO_CONFIG_DIR (default tmp/syco-config), never
-#   ~/.config.
-#
-# A cluster without the Dex operator login needs one run with --clean.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -29,7 +6,6 @@ readonly REPO_ROOT
 source "$REPO_ROOT/lib/shell.sh"
 source "$REPO_ROOT/lib/local-cluster.sh"
 readonly CLUSTER_NAME="sycophant"
-# The main tenant, as examples/sycoadm/tenants/hello-world.yaml names it.
 readonly MAIN_TENANT_NAME="hello-world"
 NAMESPACE=""
 case "$(uname -m)" in
@@ -38,7 +14,6 @@ case "$(uname -m)" in
 esac
 readonly DOCKER_ARCH
 
-# ---- flags ----
 CLEAN=0
 for arg in "$@"; do
   case "$arg" in
@@ -56,40 +31,22 @@ for arg in "$@"; do
   esac
 done
 readonly CLEAN
-# envsubst reads it into examples/syco/config.toml.
 export TAILNET_RELAY_ADDR
-# The gateway serves no reflection: grpcurl reads the service from the protos.
 readonly -a RELAY_GRPC_PROTO=(
   -import-path "$REPO_ROOT/crates/relay-proto/proto"
   -import-path "$REPO_ROOT/crates/proto-common/proto"
   -proto relay/v1/relay.proto
 )
-# Marker the macOS tailnet join writes immediately before its sudo prompt and
-# removes once the join returns. An external monitor watches this path to alert
-# the operator that a password entry is imminent (the run is otherwise
-# headless).
 readonly SUDO_PENDING_SENTINEL="/tmp/sycophant-e2e-sudo-pending"
-# The in-cluster inference model key. Its `server` block makes the chart
-# render the llama.cpp Deployment, its Service and its ingress fence (CNP
-# inf-<key>). Every local model serves on the fixed port 8080.
 readonly INFERENCE_PROFILE="qwen3-5-2b"
-# The hello-world toolset pods the model and client-direct calls run in.
 TOOLSET_SELECTOR="app.kubernetes.io/component=capability-job"
 TOOLSET_SELECTOR+=",sycophant.md/agent=hello-world"
 TOOLSET_SELECTOR+=",sycophant.md/toolset=hello-world"
 readonly TOOLSET_SELECTOR
-# Dex's namespace and the audience mint_dex_token signs for.
 readonly APISERVER_OIDC_NS="sycophant-system"
 readonly APISERVER_OIDC_AUDIENCE="sycophant-cluster"
-# The bound user's sub; the apiserver prefixes it with the issuer to form the
-# RoleBinding subject <issuer>#<sub>.
 readonly BOUND_USER_SUB="bound-user"
 
-# ---- helpers ----
-# wait_for <description> <timeout-seconds> <shell-condition>
-# Polls the condition every 2 s until it succeeds OR the timeout expires.
-# Returns non-zero on timeout, with a `warn` log. Use this instead of an
-# unbounded `until ... ; do sleep N; done` so hangs surface as failures.
 wait_for() {
   local desc="$1"
   local timeout="$2"
@@ -105,8 +62,6 @@ wait_for() {
   done
 }
 
-# tenant_ns_named <name>: the one tenant namespace whose sycophant.md/target is
-# <name>; empty while none exists, an error if several do.
 tenant_ns_named() {
   local found
   found="$(kubectl get namespaces -l \
@@ -121,7 +76,6 @@ tenant_ns_named() {
   printf '%s' "$found"
 }
 
-# Decode a single claim from a compact JWT (no verification).
 jwt_claim() {
   local token="$1" claim="$2"
   printf '%s' "$token" |
@@ -136,17 +90,10 @@ jwt_claim() {
     jq -r ".${claim}"
 }
 
-# The 10-hex handle of $1: a user provision command's name suffix, and the
-# chart's per-user RoleBinding suffix.
 handle_of() {
   printf '%s' "$1" | openssl dgst -sha256 | awk '{print $NF}' | cut -c1-10
 }
 
-# Sign a JWT with Dex's active signing key so it validates against Dex's JWKS.
-# Reads the private JWK from the openid-connect-keys SigningKey singleton Dex's
-# storage created, and emits a compact token carrying Dex's issuer, the
-# apiserver audience, and the given sub. Identity is the sub alone; no groups
-# claim is set.
 mint_dex_token() {
   local sub="$1"
   kubectl get signingkeies openid-connect-keys -n "$APISERVER_OIDC_NS" -o json |
@@ -165,7 +112,6 @@ sys.stdout.write(jwt.encode(
 '
 }
 
-# ---- background cleanup (background sycoadm runs) ----
 declare -a CLEANUP_PIDS=()
 cleanup() {
   local pid
@@ -176,11 +122,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Defensive: kill leftover sycophant processes from prior runs (leaked
-# cargo test binaries, abandoned kubectl port-forwards, respawn loops).
 "$REPO_ROOT/scripts/kill-orphans.sh"
 
-# ---- step 0: bootstrap ----
 sycoadm_setup() {
   syco_credentials
   "$SYCOADM" setup
@@ -195,13 +138,7 @@ step_0_bootstrap() {
   sycoadm_setup
 }
 
-# ---- step 1: model and llama-server images ----
 prepare_inference_assets() {
-  # The inference container limit must clear the mmap'd model plus its KV cache
-  # and runtime, or llama.cpp OOMKills mid-load (exit 137). The model default
-  # is GGUF_PATH and the limit is the profile's server.memory. The two must
-  # move together -- assert it now so a model bump that forgets the limit fails
-  # before the weights image is built.
   if [ ! -f "$GGUF_PATH" ]; then
     printf '\n\033[1;31m✗ inference model GGUF not found: %s\033[0m\n' \
       "$GGUF_PATH" >&2
@@ -232,8 +169,6 @@ pull_llama_server() {
   docker tag "$LLAMA_SERVER_REF" llama-server:local
 }
 
-# `sycoadm setup` builds and loads the sycophant images; this builds the model
-# and llama-server images that `sycoadm inference up` pushes.
 step_1_build() {
   step "Step 1: model and llama-server images"
   prepare_inference_assets
@@ -241,9 +176,6 @@ step_1_build() {
   ok "model and llama-server images ready"
 }
 
-# ---- step 3: deploy ----
-# Seed what the tenant reads but no provision command installs: the demo
-# secret the agent's provision gives toolset hello-world.
 seed_tenant() {
   printf '%s' "$DEMO_SECRET" | "$SYCOADM" tenant secret set demo-ssh-key \
     --tenant "$MAIN_TENANT_NAME"
@@ -251,10 +183,6 @@ seed_tenant() {
 }
 
 deploy_tenant() {
-  # The operator's path: `sycoadm tenant up -f` applies the tenant provision
-  # command under the operator's Dex login and waits on its installer Job. The
-  # provision runs in the background while this step seeds the namespace the
-  # reactor generates.
   "$SYCOADM" tenant up \
     -f "$REPO_ROOT/examples/sycoadm/tenants/hello-world.yaml" &
   local up_pid=$!
@@ -270,10 +198,6 @@ deploy_tenant() {
   readonly NAMESPACE
   seed_tenant
 
-  # The part-of label the reactor stamps triggers the
-  # tenant-rolebinding-generator, which mints the per-tenant TokenReview CRB and
-  # the pod VAP binding. Kyverno generate is async, so wait for the wiring
-  # before the controllers need it.
   wait_for "${NAMESPACE}-relay-tokenreview CRB" 120 \
     "kubectl get clusterrolebinding ${NAMESPACE}-relay-tokenreview \
       >/dev/null 2>&1"
@@ -290,28 +214,21 @@ deploy_tenant() {
 }
 
 deploy_inference_models() {
-  # The model is its own provision command, applied once the tenant is up. The
-  # harness watches the model ConfigMaps, so no restart.
   "$SYCOADM" inference up \
     -f "$REPO_ROOT/examples/sycoadm/inference/${INFERENCE_PROFILE}.yaml"
   ok "sycoadm inference up: ${INFERENCE_PROFILE} model command installed"
 }
 
 deploy_toolsets() {
-  # The toolset is its own provision command. The harness watches the toolset
-  # ConfigMaps, so no restart. The example's keepalive keeps the toolset's
-  # pods alive for the later exec assertions.
   "$SYCOADM" toolset up \
     -f "$REPO_ROOT/examples/sycoadm/toolsets/hello-world/values.yaml"
   ok "sycoadm toolset up: hello-world toolset provision command installed"
 }
 
 deploy_agent_and_user() {
-  # The agent and its bound user are one provision command each.
   "$SYCOADM" agent up -f "$REPO_ROOT/examples/sycoadm/agents/hello-world.yaml"
   "$SYCOADM" instructions up \
     -f "$REPO_ROOT/examples/sycoadm/instructions/hello-world.yaml"
-  # hello-world's sub-agent, on hello-world's instructions.
   "$SYCOADM" agent up -f "$REPO_ROOT/examples/sycoadm/agents/hello-scout.yaml"
   "$SYCOADM" instructions up \
     -f "$REPO_ROOT/examples/sycoadm/instructions/hello-world.yaml" \
@@ -322,8 +239,6 @@ deploy_agent_and_user() {
 }
 
 deploy_channel() {
-  # The tailnet channel is one provision command, after the base: `sycoadm
-  # channel up` mints its pre-auth key from the tenant's own headscale.
   "$SYCOADM" channel up -f "$REPO_ROOT/examples/sycoadm/channels/tailnet.yaml"
   ok "sycoadm channel up: tailnet channel installed"
   wait_for "tailnet channel Available" 180 \
@@ -341,23 +256,14 @@ step_3_deploy() {
   deploy_channel
 }
 
-# ---- step 4: verify chart ----
 step_4_verify() {
   step "Step 4: Verify chart"
 
-  # The in-cluster inference server must reach Available and stay healthy: the
-  # server surviving is the non-racy guarantee this run owns. It is the slowest
-  # workload — the copy init container writes the GGUF into the
-  # emptyDir, then the server memory-maps it on CPU — so the timeout is
-  # generous.
   kubectl wait -n "$NAMESPACE" --for=condition=Available --timeout=600s \
     "deployment/inf-${INFERENCE_PROFILE}" >/dev/null
   ok "in-cluster inference server (${INFERENCE_PROFILE}) Available"
 }
 
-# ---- step 5: app path ----
-# One relay RPC over the tailnet with a person token. The request body is
-# read from stdin.
 relay_call() {
   local token="$1" method="$2"
   grpcurl -plaintext "${RELAY_GRPC_PROTO[@]}" -authority "$TAILNET_RELAY_ADDR" \
@@ -365,9 +271,6 @@ relay_call() {
     "${TAILNET_RELAY_ADDR}" "relay.v1.RelayGateway/${method}"
 }
 
-# person_tool <token> <tool> <input-json>: one client-direct call of <tool> on
-# hello-world, DispatchTool then AwaitToolResult. Prints the result's text and
-# holds when the call ends in one clean exit.
 person_tool() {
   local token="$1" tool="$2" input="$3" call_id frames
   call_id="$(jq -nc --arg n "$tool" --arg i "$input" \
@@ -381,10 +284,6 @@ person_tool() {
     | length == 1 and ((.[0].complete.exitCode // 0) == 0)' >/dev/null
 }
 
-# approve_after <out-file> [<line> [<hook>]]: the answers a user types. `y`
-# to the first approval, then `y` to every later one once <out-file> holds a
-# line matching the extended regex <line> or is gone. <hook> runs before the
-# later answers, and only if <line> printed.
 approve_after() {
   printf 'y\n'
   [ -z "${2:-}" ] || wait_for "syco chat to print $2" 300 \
@@ -395,11 +294,6 @@ approve_after() {
   yes || true
 }
 
-# tool_chat <config-dir> <tool> <prompt> [<line> [<hook>]]
-# One syco chat turn that must call <tool> and, if given, print a line that
-# matches the extended regex <line>. Approvals are answered by approve_after,
-# so a turn held at its second approval stays open until <line> prints and
-# <hook> has run.
 tool_chat() {
   local dir="$1" tool="$2" prompt="$3" line="${4:-}" hook="${5:-}"
   local out err
@@ -421,13 +315,9 @@ tool_chat() {
   fi
 }
 
-# The app path with the operator's person token, over the same tailnet
-# forward the app uses. The relay TokenReviews the token, resolves the bound
-# subject, and authorizes the named agent by SubjectAccessReview for it.
 step_5_app_path_turn() {
   local token="$1"
 
-  # ── isolated config dir for the operator's token ──
   local SYCO_APP_TMP
   SYCO_APP_TMP="$(mktemp -d)"
   trap 'rm -rf "$SYCO_APP_TMP"; trap - RETURN' RETURN
@@ -437,7 +327,6 @@ step_5_app_path_turn() {
   SYCO_TOKEN="$token" envsubst <"$REPO_ROOT/examples/syco/credentials.toml" \
     >"$SYCO_APP_TMP/credentials.toml"
 
-  # The watched identity table answers the bound list for the token's subject.
   local listed
   listed="$(SYCO_CONFIG_DIR="$SYCO_APP_TMP" "$REPO_ROOT/target/syco" \
     whoami 2>&1)" || {
@@ -450,7 +339,6 @@ step_5_app_path_turn() {
   }
   ok "syco whoami answered the bound list (hello-world present)"
 
-  # The same token on an agent it cannot reach: the review must deny.
   local denied_cfg
   denied_cfg="$(mktemp -d)"
   cat >"$denied_cfg/config.toml" <<TOML
@@ -479,10 +367,6 @@ TOML
   rm -rf "$denied_cfg"
   ok "Unreachable agent denied over the app path"
 
-  # A reused cluster keeps earlier runs' records: clear hello-world's
-  # conversation so every later read of conversation.log sees only this run's
-  # turns. A clear sent while a turn runs (one left by an aborted run) waits
-  # for it to end, so it is sent once.
   local clear_err
   if ! clear_err="$(relay_call "$token" ClearContext \
     <<<'{"agent":"hello-world"}' 2>&1 >/dev/null)"; then
@@ -491,9 +375,6 @@ TOML
   fi
   ok "hello-world's conversation cleared"
 
-  # Client-direct caller: the app dispatches GetSecret itself, with no model
-  # turn. The call gets the toolset's Secret from the agent's provision
-  # exactly as the model's call does, and its stdout comes back scrubbed.
   local out
   if ! out="$(person_tool "$token" GetSecret '{"name":"demo-ssh-key"}')" ||
     [[ $out != *"[REDACTED:demo-ssh-key]"* ]]; then
@@ -503,19 +384,13 @@ TOML
   ok "client-direct GetSecret read demo-ssh-key"
 }
 
-# End-to-end login + chat via the Go `syco` CLI binary: write a throwaway
-# config, `syco login` with the Dex credentials, bind the resulting identity
-# to the hello-world agent, then `syco chat`. Then prove a killed one-shot's
-# message still lands and gets a reply, then start hello-scout.
 step_5b_syco_cli_chat() {
-  # ── isolated config dir ──
   local SYCO_TMP
   SYCO_TMP="$(mktemp -d)"
   trap 'rm -rf "$SYCO_TMP"; trap - RETURN' RETURN
 
   envsubst <"$REPO_ROOT/examples/syco/config.toml" >"$SYCO_TMP/config.toml"
 
-  # ── login ──
   SYCO_CONFIG_DIR="$SYCO_TMP" SYCO_PASSWORD="$SYCO_PASSWORD" \
     "$REPO_ROOT/target/syco" login --email "$SYCO_EMAIL" || {
     warn "syco login failed"
@@ -523,7 +398,6 @@ step_5b_syco_cli_chat() {
   }
   ok "syco login succeeded"
 
-  # ── extract sub claim from the saved token ──
   local raw_token sub
   raw_token="$(awk -F'"' '/token/ {print $2}' "$SYCO_TMP/credentials.toml")"
   [ -n "$raw_token" ] || {
@@ -538,7 +412,6 @@ step_5b_syco_cli_chat() {
   }
   ok "Decoded sub from JWT: ${sub}"
 
-  # ── bind identity to agent ──
   "$SYCOADM" user up -f "$REPO_ROOT/examples/sycoadm/users/alice.yaml" \
     --set "user.subject=${DEX_ISSUER}#${sub}" \
     --set "user.agents={hello-world}" || {
@@ -547,17 +420,12 @@ step_5b_syco_cli_chat() {
   }
   ok "Bound ${DEX_ISSUER}#${sub} to hello-world"
 
-  # ── chat ──
-  # GetSecret reads demo-ssh-key: the agent's provision gives toolset
-  # hello-world that Secret, so the turn names nothing.
   if ! tool_chat "$SYCO_TMP" GetSecret \
     "Use the GetSecret tool to read the secret named demo-ssh-key."; then
     return 1
   fi
   ok "syco chat completed with a GetSecret tool call"
 
-  # Kill a running one-shot as soon as the relay holds its message in the
-  # agent's conversation; the turn still finishes there.
   local oneshot_dir oneshot_pid oneshot_msg
   oneshot_msg="Write about 100 words on lighthouses."
   oneshot_msg+=" Do not use any tools."
@@ -565,12 +433,10 @@ step_5b_syco_cli_chat() {
   mkdir -p "$oneshot_dir"
   cp "$SYCO_TMP/config.toml" "$SYCO_TMP/credentials.toml" "$oneshot_dir/"
 
-  # oneshot_history: GetConversationHistory for hello-world, as grpcurl JSON.
   oneshot_history() {
     relay_call "$raw_token" GetConversationHistory \
       <<<'{"agent":"hello-world"}' 2>/dev/null
   }
-  # oneshot_entries: the history as [{r: role, t: concatenated text}].
   local oneshot_entries='[.entries[] | {r: .message.role,
     t: ([.message.content[]?.text.text // empty] | join(""))}]'
   oneshot_user_present() {
@@ -617,12 +483,6 @@ step_5b_syco_cli_chat() {
   fi
   ok "hello-world got an assistant reply after the killed one-shot"
 
-  # hello-world starts its sub-agent hello-scout on a mandate that calls
-  # Shell. The turn's next call waits for approval until hello-scout's Shell
-  # asks, so this chat is open whenever hello-scout asks. It follows the
-  # one-shot check. A turn on hello-scout's answer sends its approvals to
-  # every open chat, and one printed in the one-shot's output fails that
-  # check.
   if ! tool_chat "$SYCO_TMP" StartSubAgent "$SCOUT_PROMPT" \
     "⚙ hello-scout/[^:]+: Shell wants to run" scout_hook; then
     return 1
@@ -637,10 +497,7 @@ step_5b_syco_cli_chat() {
   ok "a person listed one hello-scout path and messaged it"
 }
 
-# Join this host to this run's tailnet.
 tailnet_join_macos() {
-  # Sentinel first, then the banner, then the prompt — so the monitor fires
-  # before sudo blocks on input.
   : >"$SUDO_PENDING_SENTINEL"
   printf '\n\033[1;33m🔑 SUDO INCOMING: macOS password next\033[0m\n' >&2
   local rc=0
@@ -656,15 +513,13 @@ tailnet_join_macos() {
 step_5_channel() {
   step "Step 5: App path"
 
-  # The operator's person token: a Dex-signed ID token for the subject
-  # `sycoadm user up` bound to the agent list.
   local token
   token="$(mint_dex_token "$BOUND_USER_SUB")"
   step_5_app_path_turn "$token" || {
-    warn "the operator-token app-path turn failed"
+    warn "the sysadmin-token app-path turn failed"
     return 1
   }
-  ok "App path proven with the operator token (denial, chat turn, tool call)"
+  ok "App path proven with the sysadmin token (denial, chat turn, tool call)"
 
   step_5b_syco_cli_chat || {
     warn "syco CLI login + chat test failed"
@@ -673,11 +528,6 @@ step_5_channel() {
   ok "syco CLI login + chat proven end-to-end"
 }
 
-# ---- step 6: security assertions ----
-# attach_ephemeral_scrubber <namespace> <pod> <container-name>: attach an
-# ephemeral busybox to <pod>'s harness container, sharing its PID namespace.
-# It lives 1200 s: step 6's waits add up to 810 s, and the compact waits for
-# any turn in progress.
 attach_ephemeral_scrubber() {
   local ns="$1" pod="$2" container_name="$3"
   local patch
@@ -694,31 +544,21 @@ attach_ephemeral_scrubber() {
 
 wait_for_conversation_log() {
   local tb_pod="$1" scrub_c="$2" conv_log="$3"
-  # An absent log would pass every absence check a caller runs on it.
   wait_for "the agent's conversation log on the PVC (${conv_log})" 30 \
     "kubectl exec -n '$NAMESPACE' '$tb_pod' -c '$scrub_c' -- test -s \
       '$conv_log' >/dev/null 2>&1"
 }
 
-# The StartSubAgent turn's prompt. Its mandate calls Shell, whose tool Job
-# mounts hello-world's workspace. Its second call holds the turn open. The
-# mandate ends the prompt, so no later sentence can be copied into it.
 readonly SCOUT_PROMPT="Use the StartSubAgent tool to start sub_agent \
 hello-scout, then use the ListInstructions tool. The mandate for hello-scout \
 is: Use the Shell tool to execute the command 'echo marigold', then reply \
 with only its output."
 
-# A person's message to hello-scout while its Shell waits for approval.
 readonly SCOUT_MESSAGE="Also include the word tulip in your reply."
 
-# What scout_hook saw: a `path <sub-agent>/<id>` line per listed hello-scout,
-# then `ok MessageSubAgent` or an `error <tool>: <text>` line. Outside every
-# step's temp files, so step 6 reads it too.
 SCOUT_PATHS="$(mktemp)"
 readonly SCOUT_PATHS
 
-# scout_hook: as a person, list hello-world's sub-agents and send
-# SCOUT_MESSAGE to the first hello-scout. Writes what it saw to SCOUT_PATHS.
 scout_hook() {
   local token out path input
   token="$(mint_dex_token "$BOUND_USER_SUB")"
@@ -739,10 +579,6 @@ scout_hook() {
   echo "ok MessageSubAgent" >>"$SCOUT_PATHS"
 }
 
-# sub_agent_answered <tb_pod> <scrub_c> <conv-log> <log-file>
-# Copies the conversation log out to <log-file> and holds when a user entry
-# after the SCOUT_PROMPT entry holds "marigold": hello-scout's final answer,
-# queued to hello-world.
 sub_agent_answered() {
   local tb_pod="$1" scrub_c="$2" conv_log="$3" log="$4"
   kubectl exec -n "$NAMESPACE" "$tb_pod" -c "$scrub_c" -- \
@@ -761,7 +597,6 @@ assert_tool_results() {
   log="$(mktemp)"
   trap 'rm -f "'"$log"'"; trap - RETURN' RETURN
 
-  # hello-scout's final answer is queued to hello-world as a user entry.
   if wait_for "hello-scout's final answer in the conversation log" 600 \
     "sub_agent_answered '$tb_pod' '$scrub_c' '$conv_log' '$log'"; then
     ok "hello-scout's final answer reached hello-world's conversation.log"
@@ -770,7 +605,6 @@ assert_tool_results() {
     return 1
   fi
 
-  # A person's message to hello-scout never reaches hello-world's model.
   if jq -s -e --arg m "$SCOUT_MESSAGE" 'any(.[] | select(.role == "user");
     ([.content[]?.block.Text.text // empty] | join("")) == $m)' "$log" \
     >/dev/null; then
@@ -782,11 +616,6 @@ assert_tool_results() {
 
 assert_scrubbing() {
   local tb_pod="$1" scrub_c="$2" conv_root="$3" conv_log="$4"
-  # The toolset's demo secret: the redaction marker must appear in the
-  # agent's conversation log (this run's GetSecret turn) and the raw value
-  # nowhere under the conversation root — together proving the tool call
-  # read the secret end-to-end and the value was scrubbed on the way out of
-  # the pod.
   if wait_for "redaction marker in this run's GetSecret turn" 60 \
     "kubectl exec -n '$NAMESPACE' '$tb_pod' -c '$scrub_c' -- grep -qF \
       '[REDACTED:demo-ssh-key]' '$conv_log' >/dev/null 2>&1"; then
@@ -803,11 +632,6 @@ assert_scrubbing() {
   fi
 }
 
-# raw_secret_scan <tb_pod> <scrub_c> <conv_root>: holds when the demo secret
-# value is in no file under the conversation root, the inside of every
-# archive (`conversation.log.<n>.gz`) included. grep -l exits 1 when no file
-# matches; the scan reports its own status (`rc=`) so a failed scan cannot
-# pass as "no match". An archive gzip cannot read fails the scan.
 raw_secret_scan() {
   local tb_pod="$1" scrub_c="$2" conv_root="$3"
   local scan
@@ -829,8 +653,6 @@ raw_secret_scan() {
   return 1
 }
 
-# archive_hash <tb_pod> <scrub_c> <archive> <before|after>: the archive's
-# sha256 line, or "none" when it does not exist.
 archive_hash() {
   local tb_pod="$1" scrub_c="$2" archive="$3"
   # shellcheck disable=SC2016 # single-quoted: the pod's sh expands it.
@@ -842,12 +664,6 @@ archive_hash() {
   }
 }
 
-# assert_compaction <tb_pod> <scrub_c> <conv_root>: compact hello-world's
-# conversation over the relay. Its window becomes archive 1
-# (`conversation.log.1.gz`, still holding this run's redaction marker),
-# conversation.log holds the summary alone, and the demo secret value is still
-# in no file, inside the archives included. On a reused cluster `.1.gz` is
-# always this run's newest archive.
 assert_compaction() {
   local tb_pod="$1" scrub_c="$2" conv_root="$3"
   local conv_log="$conv_root/conversation.log" \
@@ -855,13 +671,9 @@ assert_compaction() {
 
   local token
   token="$(mint_dex_token "$BOUND_USER_SUB")"
-  # A clear leaves earlier runs' archives in place, so `.1.gz` may already
-  # exist with the same marker. Its hash must change, or the compact did not
-  # rotate this run's window into it.
   local hash_before hash_after
   hash_before="$(archive_hash "$tb_pod" "$scrub_c" "$archive" before)" ||
     return 1
-  # A compact sent while a turn runs waits for it to end, so it is sent once.
   local compact_err
   if ! compact_err="$(relay_call "$token" CompactContext \
     <<<'{"agent":"hello-world"}' 2>&1 >/dev/null)"; then
@@ -912,10 +724,6 @@ assert_compaction() {
 }
 
 assert_toolset_secrets() {
-  # Every call of a toolset gets all its Secrets, whoever makes it. The
-  # model's GetSecret and the client-direct GetSecret both ran in hello-world
-  # toolset pods, and each pod holds the demo key at the path the agent's
-  # provision gives it.
   local pods pod
   pods="$(kubectl get pod -n "$NAMESPACE" -l "$TOOLSET_SELECTOR" \
     --field-selector=status.phase=Running \
@@ -938,8 +746,6 @@ assert_toolset_secrets() {
 step_6_security() {
   step "Step 6: Security assertions"
 
-  # The harness creates a hello-world toolset pod on the first call; 90s
-  # covers the ARM64 gVisor cold-start slow path.
   local task_pod
   wait_for "hello-world toolset pod" 90 \
     "kubectl get pod -n '$NAMESPACE' -l '$TOOLSET_SELECTOR' -o name \
@@ -952,11 +758,6 @@ step_6_security() {
     --timeout=60s "pod/$task_pod" >/dev/null
   ok "hello-world toolset pod Ready ($task_pod)"
 
-  # The conversation log is on the harness's OWN RWO PVC
-  # (ag-<agent>-conversation at /var/lib/harness/conversations). A separate
-  # pod can't mount an RWO PVC, and the harness image is FROM scratch (no
-  # shell), so attach an ephemeral busybox to the harness pod sharing its
-  # PID namespace and read the dir via /proc/1/root.
   local tb_pod scrub_c
   tb_pod="$(kubectl get pod -n "$NAMESPACE" \
     -l app.kubernetes.io/component=harness,sycophant.md/agent=hello-world \
@@ -976,14 +777,10 @@ step_6_security() {
   step_6_identity_hot_reload
 }
 
-# job_gone <id>: holds once hello-scout's Job for <id> is gone.
 job_gone() {
   ! kubectl get job -n "$NAMESPACE" "hello-scout-$1" >/dev/null 2>&1
 }
 
-# A person reads a finished sub-agent's log, and can neither start a sub-agent
-# nor clear or compact one. hello-world is idle here and needs neither its tool
-# pod nor the scrubber.
 step_6_sub_agents() {
   local token path id out
   token="$(mint_dex_token "$BOUND_USER_SUB")"
@@ -1024,11 +821,6 @@ step_6_sub_agents() {
   ok "a person cannot start, clear or compact a sub-agent"
 }
 
-# Identity is live operator data: the operator re-runs `sycoadm user up` and the
-# relay's watched table answers the change without a pod restart. The probe
-# binds a second subject, waits for its identity ConfigMap to appear in the
-# watched answer, then removes the binding and waits for the answer to go
-# empty — the whole revocation promise on the ListAgents surface.
 step_6_identity_hot_reload() {
   step "Identity hot reload"
   local before after token
@@ -1038,10 +830,6 @@ step_6_identity_hot_reload() {
     -l app.kubernetes.io/component=relay-controller \
     -o jsonpath='{.items[0].metadata.name}')"
 
-  # Bind the probe subject to the agent, then wait for the relay to
-  # answer its list.
-  # Its own handle: a handle two subjects claim resolves to neither, which
-  # would unbind the main user's slack handle for the length of the probe.
   "$SYCOADM" user up -f "$REPO_ROOT/examples/sycoadm/users/alice.yaml" \
     --set "user.subject=${DEX_ISSUER}#${probe_sub}" \
     --set "user.handles.slack=E2E-HOT-RELOAD" \
@@ -1061,12 +849,8 @@ step_6_identity_hot_reload() {
     return 1
   fi
 
-  # Remove the binding the operator's way, `sycoadm user down`: the user's
-  # release goes, and the identity ConfigMap and the reach RoleBindings with
-  # it. The relay's next answer must be empty.
   local probe_subject="${DEX_ISSUER}#${probe_sub}" release_name
   release_name="user-$(handle_of "$probe_subject")"
-  # The provision installers keep release records in ConfigMaps.
   if ! HELM_DRIVER=configmap helm status "$release_name" \
     -n "$NAMESPACE" >/dev/null 2>&1; then
     warn "the probe user's release ${release_name} is not installed"
@@ -1083,8 +867,6 @@ step_6_identity_hot_reload() {
   fi
   ok "sycoadm user down removed the probe user's release ${release_name}"
   local out=""
-  # A dropped tailnet or a crashed relay must not count as revoked: the
-  # answer must be a successful list without hello-world, or a denial.
   # shellcheck disable=SC2016 # single-quoted on purpose: wait_for evals it.
   if wait_for "revoked subject's list goes empty" 90 \
     'out="$(relay_call "'"$token"'" ListAgents <<<"{}" 2>&1)"; rc=$?;
@@ -1106,12 +888,6 @@ step_6_identity_hot_reload() {
   ok "Identity hot reload completed with no relay restart"
 }
 
-# ---- step 7: sycoadm upgrade via the CLI ----
-# Exercises the operator upgrade path: it re-extracts the binary's charts and
-# re-provisions the main tenant from its provision command, so this is the only
-# coverage that `sycoadm upgrade` actually delivers the binary's charts. Wiping
-# the config-root charts first is the regression guard: an upgrade that skips
-# the chart re-extract has nothing to apply and fails here.
 step_7_upgrade_cli() {
   step "Step 7: sycoadm upgrade (CLI chart delivery)"
 
@@ -1131,7 +907,6 @@ step_7_upgrade_cli() {
     return 1
   fi
 
-  # Re-provisioning keeps the tenant's own settings, so headscale stays up.
   if kubectl rollout status deploy/headscale -n "$NAMESPACE" \
     --timeout=120s >/dev/null 2>&1; then
     ok "headscale still running in ${NAMESPACE} after the upgrade"
@@ -1144,36 +919,17 @@ step_7_upgrade_cli() {
 readonly LIFECYCLE_TENANT_NAME="lifecycle-probe"
 LIFECYCLE_TENANT_NS=""
 readonly LIFECYCLE_AGENT="hello-world"
-# A toolset name absent from the base install, so its ConfigMap can only land
-# via its provision command.
 readonly LIFECYCLE_TOOLSET="lifecycle-tool"
 
-# ---- sycoadm inputs ----
-# e2e drives the operator's real path through `sycoadm`. Each SYCO_* input below
-# defaults for e2e and may be overridden from the environment.
 readonly SYCOADM="$REPO_ROOT/target/release/sycoadm"
-# sycoadm's config root for this run, so e2e never touches the operator's own
-# ~/.config/sycophant. `sycoadm setup` regenerates the Dex trust under it.
-export SYCO_CONFIG_DIR="${SYCO_CONFIG_DIR:-$OPERATOR_CONFIG_DIR}"
-# The public Dex CA `sycoadm setup` generated and the apiserver trusts.
+export SYCO_CONFIG_DIR="${SYCO_CONFIG_DIR:-$SYSADMIN_CONFIG_DIR}"
 readonly DEX_CA="$SYCO_CONFIG_DIR/oidc/ca.crt"
-export SYCO_EMAIL="${SYCO_EMAIL:-$OPERATOR_EMAIL}"
-# The Cilium agent image comes from the host Docker cache, not a run-time pull.
+export SYCO_EMAIL="${SYCO_EMAIL:-$SYSADMIN_EMAIL}"
 export SYCO_CILIUM_PRELOAD="${SYCO_CILIUM_PRELOAD:-1}"
 : "${SYCO_KYVERNO_VALUES:=$REPO_ROOT/scripts/fixtures/kyverno-values.yaml}"
 : "${SYCO_CLUSTER_VALUES:=$REPO_ROOT/scripts/fixtures/cluster-values.yaml}"
 export SYCO_KYVERNO_VALUES SYCO_CLUSTER_VALUES
 
-# ---- per-identity cluster-identity isolation proof ----
-# Live proof that a Dex token authenticates as the user's issuer-prefixed
-# identity, that a system:-prefixed sub is refused authentication, and that
-# every binding naming the user comes from the user provision command. Mints
-# two tokens signed with Dex's active signing key and runs the checks.
-
-# Build a kubeconfig at $1 whose sole context (named $2) presents bearer token
-# $3 to the current apiserver with its CA and no client cert. kubectl prefers a
-# client cert over a token, so reusing the admin context would skip the OIDC
-# path.
 kubeconfig_with_token() {
   local kc="$1" name="$2" token="$3" server
   server="$(kubectl config view --minify \
@@ -1199,8 +955,6 @@ isolation_wait_for_dex() {
   wait_for "bundled Dex ready" 120 \
     "kubectl get deploy sycophant-dex -n $APISERVER_OIDC_NS -o \
       jsonpath='{.status.readyReplicas}' 2>/dev/null | grep -qx 1"
-  # Dex creates its signing key singleton on first serve; wait for it before
-  # reading the key to sign tokens.
   wait_for "Dex signing key" 60 \
     "kubectl get signingkeies openid-connect-keys -n $APISERVER_OIDC_NS \
       >/dev/null 2>&1"
@@ -1208,8 +962,6 @@ isolation_wait_for_dex() {
 
 isolation_mint_tokens() {
   local work="$1"
-  # Two Dex-signed tokens: a positive one whose sub is the bound user's, and
-  # a negative one whose sub carries the reserved system: prefix.
   local token
   token="$(mint_dex_token "$BOUND_USER_SUB")"
   systoken="$(mint_dex_token "system:masters")"
@@ -1219,12 +971,6 @@ isolation_mint_tokens() {
   ukube="$work/user.kubeconfig"
   kubeconfig_with_token "$ukube" user "$token"
 
-  # Authn: the token must authenticate as the issuer-prefixed identity. The
-  # apiserver's OIDC authenticator initializes lazily on first token use: it
-  # needs the discovery/JWKS endpoint reachable, then a few seconds to finish,
-  # and answers "authenticator not initialized" / 401 until it does. Poll
-  # whoami until the identity appears, treating those transient answers as
-  # retry, and fail only when the budget is spent.
   wait_for "user token OIDC authenticator initialized" 60 \
     "kubectl --kubeconfig='$ukube' auth whoami -o \
       jsonpath='{.status.userInfo.username}' 2>/dev/null | grep -qFx \
@@ -1254,8 +1000,6 @@ isolation_mint_tokens() {
 
 isolation_authn_checks() {
   local ukube="$1" systoken="$2"
-  # A system:-prefixed sub is refused at authentication: the issuer prefix bars
-  # it structurally and the claimValidationRules guard rejects the raw claim.
   KUBECONFIG="$ukube" kubectl config set-credentials user \
     --token="$systoken" >/dev/null
   local sysout
@@ -1289,10 +1033,8 @@ verify_user_isolation() {
   ok "per-identity cluster-identity isolation proof passed"
 }
 
-# ---- instructions delivery proof ----
 readonly INSTRUCTIONS_PROBE_AGENT="instructions-probe"
 
-# Sorted "sha256  relpath" lines for the regular files under directory $1.
 tree_manifest() {
   python3 -c 'import hashlib, os, sys
 root, out = sys.argv[1], []
@@ -1305,8 +1047,6 @@ for d, _, fs in os.walk(root):
 print("\n".join(sorted(out)))' "$1"
 }
 
-# Wait for agent $2's harness Deployment (namespace $1) to finish rolling
-# out, then print the name of its one live (not terminating) pod.
 harness_pod() {
   local ns="$1" agent="$2" sel pods
   sel="app.kubernetes.io/component=harness,sycophant.md/agent=${agent}"
@@ -1328,9 +1068,6 @@ harness_pod() {
   printf '%s' "$pods"
 }
 
-# attach_reader <namespace> <pod> <container-name> <label>: attach an
-# ephemeral busybox to the pod and wait until it answers exec. <label> names
-# it in the warnings.
 attach_reader() {
   local ns="$1" pod="$2" c="$3" label="$4"
   if ! attach_ephemeral_scrubber "$ns" "$pod" "$c"; then
@@ -1341,12 +1078,6 @@ attach_reader() {
     "kubectl exec -n '$ns' '$pod' -c '$c' -- true >/dev/null 2>&1"
 }
 
-# The "sha256  relpath" manifest of the instructions directory inside
-# agent $2's live harness pod (namespace $1); empty for an empty
-# directory. The harness image has no shell, so an ephemeral busybox sharing
-# its PID namespace reads it through /proc/1/root, as the scrubber does in
-# step 6. The init container syncs the store folder into a fresh emptyDir on
-# every pod start, so this is the folder's content as the pod received it.
 pod_instructions_manifest() {
   local ns="$1" agent="$2" pod c out
   if ! pod="$(harness_pod "$ns" "$agent")"; then
@@ -1368,8 +1099,6 @@ pod_instructions_manifest() {
   printf '%s\n' "$out" | sed 's#  \./#  #' | LC_ALL=C sort
 }
 
-# Agent $2's live pod (namespace $1) holds exactly the tree whose manifest
-# is $3; $4 names the case.
 assert_pod_holds() {
   local ns="$1" agent="$2" want="$3" label="$4" got
   if ! got="$(pod_instructions_manifest "$ns" "$agent")"; then
@@ -1382,8 +1111,6 @@ assert_pod_holds() {
   fi
 }
 
-# The pod uid and Deployment generation of agent $2's harness (namespace
-# $1), as "uid/generation".
 harness_pod_identity() {
   local ns="$1" agent="$2" pod uid gen
   if ! pod="$(harness_pod "$ns" "$agent")"; then
@@ -1402,16 +1129,12 @@ harness_pod_identity() {
   printf '%s/%s' "$uid" "$gen"
 }
 
-# Hello-world's pod holds exactly the example instructions tree.
 instructions_baseline() {
   local example="$REPO_ROOT/examples/sycoadm/instructions/hello-world" want
   if [ ! -f "$example/agents/poet.md" ]; then
     warn "the example tree has no file in a subdirectory (agents/poet.md)"
     return 1
   fi
-  # The example AGENTS.md opens with frontmatter, so the pod (a sync of the
-  # store) holding the tree byte for byte proves the upload keeps frontmatter
-  # as is.
   if [ "$(head -n 1 "$example/AGENTS.md")" != "---" ]; then
     warn "the example AGENTS.md has no frontmatter to check"
     return 1
@@ -1498,19 +1221,10 @@ verify_instructions_delivery() {
   ok "instructions delivery proof passed"
 }
 
-# ---- tenant lifecycle command-contract proof ----
-# Provision drives the tenant Namespace, quota, and base install; agent and
-# toolset provision commands each drive one release; suspend scales the tenant
-# down and sets its cleanup label, and remove's zero keepalive sets a cleanup
-# time Kyverno acts on at once.
-
-# The digest image the lifecycle toolset provision command for toolset $1
-# carries. No tool is called, so nothing pulls it.
 lifecycle_toolset_image() {
   printf 'registry.local/%s@sha256:%064d' "$1" 0
 }
 
-# Write the values for toolset $1 to $work.
 toolset_values() {
   TOOLSET_NAME="$1" \
     TOOLSET_TENANT="$LIFECYCLE_TENANT_NAME" \
@@ -1521,8 +1235,6 @@ toolset_values() {
 
 lifecycle_tenant_up() {
   local work="$1"
-  # Start from nothing, so the proof covers a first provision. A prior run's
-  # tenant can outlive its cleanup time until its instruction folders go.
   local stale
   stale="$(tenant_ns_named "$LIFECYCLE_TENANT_NAME")"
   if [ -n "$stale" ]; then
@@ -1532,15 +1244,11 @@ lifecycle_tenant_up() {
       --timeout=300s >/dev/null
   fi
 
-  # sycoadm sets the tenant's owner from its own login.
   local tenant_values=(-f "$REPO_ROOT/examples/sycoadm/tenants/hello-world.yaml"
     --set "tenant.name=$LIFECYCLE_TENANT_NAME" --set tenant.capacity=512Mi)
 
-  # The operator's real path: sycoadm writes the tenant provision command under
-  # its Dex login and waits on its installer Job, failing loudly on a refused
-  # command or a failed Job.
   "$SYCOADM" tenant up "${tenant_values[@]}"
-  ok "sycoadm tenant up as the operator's Dex identity: its Job succeeded"
+  ok "sycoadm tenant up as the sysadmin's Dex identity: its Job succeeded"
 
   wait_for "tenant namespace generated" 120 \
     "[ -n \"\$(tenant_ns_named '$LIFECYCLE_TENANT_NAME')\" ]"
@@ -1566,8 +1274,6 @@ lifecycle_tenant_up() {
     >"$work/agent.yaml"
   "$SYCOADM" agent up -f "$work/agent.yaml"
 
-  # The harness's one init container, instructions-sync, rclone-syncs the
-  # instructions prefix; a clean exit proves the store sync end to end.
   local sel="app.kubernetes.io/component=harness"
   sel+=",sycophant.md/agent=${LIFECYCLE_AGENT}"
   local exit_path="{.items[0].status.initContainerStatuses[0]"
@@ -1586,8 +1292,6 @@ lifecycle_tenant_up() {
 
 lifecycle_verify_running() {
   local work="$1"
-  # One toolset, one provision command. The harness merges the per-toolset
-  # ConfigMap by watch, so its pod and Deployment generation must not change.
   local harness_before ts="$LIFECYCLE_TOOLSET"
   harness_before="$(harness_pod_identity "$LIFECYCLE_TENANT_NS" \
     "$LIFECYCLE_AGENT")"
@@ -1609,12 +1313,9 @@ lifecycle_verify_running() {
 }
 
 lifecycle_tenant_down() {
-  # A tenant Deployment for the suspend to scale to zero.
   kubectl apply -n "$LIFECYCLE_TENANT_NS" \
     -f "$REPO_ROOT/tests/fixtures/lifecycle/workload.yaml" >/dev/null
 
-  # `sycoadm tenant down` must carry a keepalive. 30 days keeps the tenant
-  # for the rest of the proof.
   "$SYCOADM" tenant down "$LIFECYCLE_TENANT_NAME" --keepalive 30
   wait_for "tenant deployments scaled to zero" 120 \
     "kubectl get deploy lifecycle-workload -n '$LIFECYCLE_TENANT_NS' -o \
@@ -1628,8 +1329,6 @@ lifecycle_tenant_down() {
     exit 1
   ok "sycoadm tenant down set the cleanup label"
 
-  # With self-service on, a suspended tenant refuses the suspend that
-  # `sycoadm tenant remove` writes, so lift the suspension as admin first.
   kubectl label namespace "$LIFECYCLE_TENANT_NS" cleanup.kyverno.io/ttl- \
     >/dev/null
   kubectl delete configmap suspend-tenant -n "$LIFECYCLE_TENANT_NS" >/dev/null

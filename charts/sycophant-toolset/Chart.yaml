@@ -1,5 +1,4 @@
 apiVersion: v2
 name: sycophant-toolset
-description: One toolset's ConfigMap, installed from a toolset provision command.
 version: 0.1.0
 appVersion: "0.1.0"

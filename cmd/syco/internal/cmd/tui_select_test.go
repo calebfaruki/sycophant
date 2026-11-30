@@ -9,8 +9,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// selectableTUI opens the TUI on a sent message and a reply, and records
-// what the model copies instead of writing the clipboard.
 func selectableTUI(t *testing.T) (*tuiDriver, *[]string) {
 	t.Helper()
 	f, _ := newClientEnv(t)
@@ -29,7 +27,6 @@ func selectableTUI(t *testing.T) (*tuiDriver, *[]string) {
 	return d, &copies
 }
 
-// cellOf is the screen cell where s starts.
 func (d *tuiDriver) cellOf(s string) (x, y int) {
 	d.t.Helper()
 	lines := strings.Split(d.view(), "\n")

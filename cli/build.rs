@@ -1,12 +1,3 @@
-//! Keeps the embedded Helm charts in sync with the source tree.
-//!
-//! `src/assets.rs` embeds `../charts` via `include_dir!`, which reads the files at
-//! compile time but does NOT register them as cargo dependencies — so editing a
-//! chart and rebuilding would silently ship the stale embed until `assets.rs` is
-//! touched by hand. This walks the charts, tells cargo to rerun on any change, and
-//! writes a content hash to `$OUT_DIR/charts.stamp`. `assets.rs` includes that
-//! stamp, so a changed hash forces the crate to recompile and re-embed.
-
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
@@ -24,8 +15,6 @@ fn main() {
 }
 
 fn hash_dir(dir: &Path, hasher: &mut DefaultHasher) {
-    // Emit on the directory too, so added/deleted files trigger a rerun (a file-only
-    // list misses them). Sort for a stable hash across filesystem orderings.
     println!("cargo:rerun-if-changed={}", dir.display());
     let read =
         fs::read_dir(dir).unwrap_or_else(|e| panic!("failed to read dir {}: {e}", dir.display()));

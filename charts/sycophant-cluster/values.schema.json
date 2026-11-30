@@ -46,10 +46,10 @@
       "description": "Self-service tenants. When enabled, issuer logins join one admin group and create tenants gated by an entitlement record.",
       "properties": {
         "enabled": { "type": "boolean" },
-        "operator": {
+        "sysadmin": {
           "type": "string",
           "minLength": 1,
-          "description": "The operator's exact issuer-prefixed identity, <issuer>#<sub>. Required when enabled."
+          "description": "The sysadmin's exact issuer-prefixed identity, <issuer>#<sub>. Required when enabled."
         }
       }
     },

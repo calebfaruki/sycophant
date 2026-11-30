@@ -1,11 +1,8 @@
 {{- define "sycophant.reapTenantFilesScript" -}}
 set -u
-# Bare name: the egress policy's DNS rule allows only its first search-list
-# expansion.
 BUCKET=http://seaweedfs:8888/buckets/sycophant-instructions
 RC=0
 
-# The trailing colon keeps <ns>-x's folders.
 reap_files() {
   prefix="system:serviceaccount:$1:"
   last=""
@@ -30,9 +27,6 @@ EOF
   done
 }
 
-# Tenant namespaces being deleted that sycophant.md/tenant-data still holds,
-# each with the finalizer's index.
-# Captured first: a failed list piped straight into jq would read as no tenants.
 list="$(kubectl get namespaces -l app.kubernetes.io/part-of=sycophant-tenant -o json)" || exit 1
 held="$(printf '%s' "$list" | jq -r '.items[]
     | select(.metadata.deletionTimestamp != null)
@@ -128,10 +122,6 @@ roleRef:
   name: reap-tenant-files
 {{- end }}
 ---
-# The cleaner reads tenant-controlled folder names, so a flaw in it must not
-# reach other namespaces. It may only remove sycophant.md/tenant-data from a
-# tenant namespace already being deleted. managedFields, resourceVersion and
-# generation are not compared, because the server sets them on every write.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -232,8 +222,6 @@ spec:
   concurrencyPolicy: Forbid
   jobTemplate:
     spec:
-      # A failed run is retried by the next schedule, not by the Job, so the
-      # run interval stays reap.schedule.
       backoffLimit: 0
       template:
         metadata:

@@ -5,4 +5,4 @@ metadata:
   labels:
     app.kubernetes.io/part-of: sycophant-tenant
   annotations:
-    sycophant.md/owner: "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#operator"
+    sycophant.md/owner: "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#sysadmin"

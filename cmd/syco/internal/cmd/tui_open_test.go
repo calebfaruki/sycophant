@@ -1,5 +1,3 @@
-// The tests in this file open the TUI on the agent's one conversation.
-
 package cmd
 
 import (
@@ -39,7 +37,6 @@ func TestTUIAfterDropRedrawsFromHistoryWithoutPreDropText(t *testing.T) {
 		return strings.Contains(v, preDrop)
 	})
 
-	// The turn finishes while the stream is down.
 	f.appendHistory(assistantEntry(final))
 	f.setTurnState(commonpb.TurnState_TURN_STATE_IDLE)
 	first.end()
@@ -49,8 +46,6 @@ func TestTUIAfterDropRedrawsFromHistoryWithoutPreDropText(t *testing.T) {
 		})
 }
 
-// A turn that ends while the TUI connects shows its reply once: the
-// connect's history read already holds it, and the stream still carries it.
 func TestTUITurnEndingWhileConnectingShowsItsReplyOnce(t *testing.T) {
 	const msgID, reply = "msg-connect-window", "ReplyConnectWindowGrebe"
 	f, _ := newClientEnv(t)

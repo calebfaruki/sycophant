@@ -3,7 +3,6 @@ kind: Test
 metadata:
   name: suspension
 spec:
-  # A real install, so it runs alone.
   concurrent: false
   description: >
     A suspend with a keepalive of 30 days sets the cleanup.kyverno.io/ttl label
@@ -11,7 +10,7 @@ spec:
     Kyverno's 2006-01-02T150405Z layout. A suspended tenant refuses every
     in-tenant command. A second suspend scales the tenant back to zero and
     never moves its cleanup label. Its owner cannot lift the suspension, and
-    the operator lifts it by removing the label and deleting the suspend
+    the sysadmin lifts it by removing the label and deleting the suspend
     command, which then survives a Kyverno restart.
   timeouts:
     exec: 120s
@@ -100,7 +99,7 @@ spec:
               sleep 30
               AFTER=$(kubectl get namespace "$NS" -o jsonpath='{.metadata.labels.cleanup\.kyverno\.io/ttl}')
               [ "$AFTER" = "$BEFORE" ] || { echo "a second suspend moved the cleanup label from $BEFORE to $AFTER"; exit 1; }
-    - name: only-the-operator-lifts-a-suspension
+    - name: only-the-sysadmin-lifts-a-suspension
       try:
         - script:
             timeout: 300s

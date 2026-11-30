@@ -31,7 +31,7 @@ const CERT_CAUSES: &str = "Likely causes, each with its check:\n  \
     - the ISP blocks inbound 443: check the ISP's terms, or ask it";
 const ROOTLESS_DOCKER: &str =
     "on Linux with rootless Docker, set `net.ipv4.ip_unprivileged_port_start` to 443 or less";
-const OPERATOR_ITEMS: &str = "Ingress removed. These are yours to remove by hand:\n  \
+const SYSADMIN_ITEMS: &str = "Ingress removed. These are yours to remove by hand:\n  \
     - on the router, the forward of TCP port 443 to this machine\n  \
     - on macOS with Docker Desktop, if nothing else needs it: Settings > Advanced > \"Allow privileged port forwarding to external machines\"\n  \
     - at the registrar, if the name is no longer used: its A record, and the CAA record if you added it\n\
@@ -47,11 +47,10 @@ trait Seam: Send + Sync {
     fn cluster_exists(&self) -> Result<bool, String>;
     fn release_exists(&self) -> Result<bool, String>;
     fn namespace_exists(&self) -> Result<bool, String>;
-    /// Whether k3d's loadbalancer publishes host port 443.
     fn k3d_port_exists(&self) -> Result<bool, String>;
     fn resolve(&self, name: &str) -> Vec<IpAddr>;
     fn lan_ip(&self, toward: Ipv4Addr) -> Result<Ipv4Addr, String>;
-    fn wait_for_operator(&self, steps: &str) -> Result<(), String>;
+    fn wait_for_sysadmin(&self, steps: &str) -> Result<(), String>;
     fn k3d_port_add(&self) -> Result<(), String>;
     fn k3d_port_delete(&self) -> Result<(), String>;
     fn apply_namespace(&self) -> Result<(), String>;
@@ -84,7 +83,6 @@ pub(crate) fn down() -> Result<(), String> {
     Ok(())
 }
 
-/// In reverse of `up`. No undo: a re-run finishes whatever a failed step left.
 fn run_down(seam: &dyn Seam) -> Result<String, String> {
     step("Checking what is present");
     if !seam.cluster_exists()? {
@@ -115,14 +113,14 @@ fn run_down(seam: &dyn Seam) -> Result<String, String> {
         seam.k3d_port_delete()
             .map_err(|e| failed("the k3d port 443", e))?;
     }
-    Ok(OPERATOR_ITEMS.to_string())
+    Ok(SYSADMIN_ITEMS.to_string())
 }
 
 fn run(seam: Arc<dyn Seam>, undos: &UndoList, opts: &Opts) -> Result<(), String> {
     let lan = preflight(seam.as_ref(), opts)?;
     let domain = &opts.domain;
     let values = values(opts);
-    seam.wait_for_operator(&operator_steps(domain, lan))?;
+    seam.wait_for_sysadmin(&sysadmin_steps(domain, lan))?;
     match changes(&seam, undos, domain, &values, opts.cert_deadline) {
         Ok(()) => {
             undos.clear();
@@ -186,7 +184,7 @@ fn preflight(seam: &dyn Seam, opts: &Opts) -> Result<Ipv4Addr, String> {
     Ok(lan)
 }
 
-fn operator_steps(domain: &str, lan: Ipv4Addr) -> String {
+fn sysadmin_steps(domain: &str, lan: Ipv4Addr) -> String {
     format!(
         "Do these steps by hand, then press Enter:\n  \
          1. On the router, forward TCP port 443 to {lan} port 443.\n     \
@@ -268,7 +266,6 @@ fn watch_certificate(seam: &dyn Seam, deadline: Duration) -> Result<(), String> 
     let end = Instant::now() + deadline;
     loop {
         let logs = seam.caddy_logs();
-        // The first failure ends the watch; Caddy would retry.
         if let Some(line) = logs.lines().find(|l| l.contains(CERT_FAILED)) {
             return Err(format!("Caddy could not get the certificate:\n  {line}"));
         }
@@ -313,7 +310,6 @@ fn is_dns_name(name: &str) -> bool {
             .is_some_and(|l| l.starts_with(|c: char| c.is_ascii_lowercase()))
 }
 
-/// One `validationmethods` parameter: a second one is unsatisfiable.
 fn caa_record(domain: &str) -> String {
     format!("{domain}. CAA 0 issue \"letsencrypt.org; validationmethods=tls-alpn-01\"")
 }
@@ -322,8 +318,6 @@ fn k3d_port() -> String {
     format!("443:{NODEPORT}@loadbalancer")
 }
 
-/// `docker port` prints one `<container port>/tcp -> <host addr>:<port>` line
-/// per binding.
 fn publishes_host_443(ports: &str) -> bool {
     let container = format!("{NODEPORT}/tcp");
     ports.lines().any(|l| {
@@ -332,9 +326,6 @@ fn publishes_host_443(ports: &str) -> bool {
     })
 }
 
-/// Only a real "not found" counts as absent: helm's `release: not found` or
-/// the API server's `(NotFound)`. Any other failure (cluster stopped, API not
-/// answering, no such kube context) is an error naming `what`.
 fn presence(what: &str, result: Result<String, String>) -> Result<bool, String> {
     match result {
         Ok(_) => Ok(true),
@@ -343,8 +334,6 @@ fn presence(what: &str, result: Result<String, String>) -> Result<bool, String> 
     }
 }
 
-/// `state` is `docker inspect -f {{.State.Running}}` of the loadbalancer. A
-/// stopped one publishes nothing, so `docker port` alone would read "no port".
 fn serverlb_running(state: &str) -> Result<(), String> {
     if state.trim() == "true" {
         return Ok(());
@@ -379,8 +368,6 @@ impl Seam for Real {
         )
     }
 
-    /// `docker port` shows what the loadbalancer publishes now, so it reads
-    /// the outcome of `--port-add` rather than k3d's own records.
     fn k3d_port_exists(&self) -> Result<bool, String> {
         let lb = format!("k3d-{}-serverlb", setup::CLUSTER);
         let unreadable = |e: String| format!("could not read the k3d port 443: {}", e.trim());
@@ -392,15 +379,12 @@ impl Seam for Real {
     }
 
     fn resolve(&self, name: &str) -> Vec<IpAddr> {
-        // NXDOMAIN is an error from getaddrinfo: read it as no address.
         (name, 443)
             .to_socket_addrs()
             .map(|addrs| addrs.map(|a| a.ip()).collect())
             .unwrap_or_default()
     }
 
-    /// The name's IPv4 is reached through the default route, so a UDP socket
-    /// connected toward it picks this host's LAN IPv4; connecting sends nothing.
     fn lan_ip(&self, toward: Ipv4Addr) -> Result<Ipv4Addr, String> {
         let failed =
             |e: io::Error| format!("could not find this host's LAN IPv4 toward {toward}: {e}");
@@ -412,7 +396,7 @@ impl Seam for Real {
         }
     }
 
-    fn wait_for_operator(&self, steps: &str) -> Result<(), String> {
+    fn wait_for_sysadmin(&self, steps: &str) -> Result<(), String> {
         eprintln!("{steps}");
         let stdin = io::stdin();
         wait_for_enter(stdin.is_terminal(), &mut stdin.lock())
@@ -526,7 +510,6 @@ mod tests {
         "delete_namespace",
         "helm_uninstall",
     ];
-    /// The rootless-Docker line belongs to the k3d port failure, not here.
     const CAUSES: [&str; 7] = [
         "wrong LAN IP",
         "Allow privileged port forwarding to external machines",
@@ -545,8 +528,6 @@ mod tests {
         lan_toward: Mutex<Option<Ipv4Addr>>,
         steps: Mutex<Option<String>>,
         fail: Option<&'static str>,
-        /// The call at which Ctrl-C arrives: it signals the handler thread
-        /// and fails, as a child killed by SIGINT does.
         interrupt: Mutex<Option<(&'static str, Sender<()>)>>,
         logs: &'static str,
     }
@@ -566,8 +547,6 @@ mod tests {
             }
         }
 
-        /// A cluster where `things` ("release", "namespace", "k3d:443") are
-        /// already present, as a successful or partial `up` leaves them.
         fn with_live(things: &[&'static str]) -> Self {
             Fake {
                 live: Mutex::new(things.iter().copied().collect()),
@@ -651,9 +630,9 @@ mod tests {
             *self.lan_toward.lock().unwrap() = Some(toward);
             Ok(LAN_IP)
         }
-        fn wait_for_operator(&self, steps: &str) -> Result<(), String> {
+        fn wait_for_sysadmin(&self, steps: &str) -> Result<(), String> {
             *self.steps.lock().unwrap() = Some(steps.to_string());
-            self.call("wait_for_operator")
+            self.call("wait_for_sysadmin")
         }
         fn k3d_port_add(&self) -> Result<(), String> {
             self.create("k3d_port_add", "k3d:443")
@@ -741,7 +720,7 @@ mod tests {
             let err = up(&fake, &UndoList::new(), Duration::from_secs(5))
                 .expect_err(&format!("{read}: up went on past a failing read"));
             assert!(err.contains(&format!("{read} broke")), "{read}: {err}");
-            assert!(!fake.calls().contains(&"wait_for_operator"), "{read}");
+            assert!(!fake.calls().contains(&"wait_for_sysadmin"), "{read}");
             assert_eq!(fake.changes(), Vec::<&str>::new(), "{read}");
         }
     }
@@ -758,7 +737,7 @@ mod tests {
             "{err}"
         );
         assert!(err.contains("public IPv4"), "{err}");
-        assert!(!fake.calls().contains(&"wait_for_operator"), "{err}");
+        assert!(!fake.calls().contains(&"wait_for_sysadmin"), "{err}");
         assert_eq!(fake.changes(), Vec::<&str>::new(), "{err}");
     }
 
@@ -779,7 +758,7 @@ mod tests {
         assert!(err.contains("IPv4 only"), "{err}");
         assert!(err.contains("router firewall rule"), "{err}");
         assert!(err.contains("another server"), "{err}");
-        assert!(!fake.calls().contains(&"wait_for_operator"), "{err}");
+        assert!(!fake.calls().contains(&"wait_for_sysadmin"), "{err}");
         assert_eq!(fake.changes(), Vec::<&str>::new());
     }
 
@@ -800,7 +779,7 @@ mod tests {
                     "k3d_port_exists",
                     "resolve",
                     "lan_ip",
-                    "wait_for_operator",
+                    "wait_for_sysadmin",
                     "k3d_port_add",
                     "apply_namespace",
                     "helm_install",
@@ -968,7 +947,7 @@ mod tests {
     #[test]
     fn a_failed_change_undoes_exactly_the_changes_recorded_before_it() {
         let cases: [(&str, &[&str]); 4] = [
-            ("wait_for_operator", &[]),
+            ("wait_for_sysadmin", &[]),
             ("k3d_port_add", &["k3d_port_add"]),
             (
                 "apply_namespace",
@@ -1019,7 +998,7 @@ mod tests {
     #[test]
     fn ctrl_c_after_the_first_change_undoes_every_change_once_in_reverse() {
         let cases: [(&str, &[&str]); 3] = [
-            ("wait_for_operator", &[]),
+            ("wait_for_sysadmin", &[]),
             (
                 "apply_namespace",
                 &[
@@ -1080,7 +1059,7 @@ mod tests {
         );
     }
 
-    fn assert_operator_items(out: &str) {
+    fn assert_sysadmin_items(out: &str) {
         let lower = out.to_lowercase();
         let forward = out
             .lines()
@@ -1100,14 +1079,14 @@ mod tests {
     }
 
     #[test]
-    fn down_removes_release_namespace_and_k3d_port_in_that_order_then_prints_operator_items() {
+    fn down_removes_release_namespace_and_k3d_port_in_that_order_then_prints_sysadmin_items() {
         let fake = Fake::with_live(&["release", "namespace", "k3d:443"]);
         let out = run_down(&fake).unwrap();
         assert_eq!(
             fake.changes(),
             ["helm_uninstall", "delete_namespace", "k3d_port_delete"]
         );
-        assert_operator_items(&out);
+        assert_sysadmin_items(&out);
         assert_down_calls_only_reads_and_removals(&fake);
     }
 
@@ -1130,7 +1109,7 @@ mod tests {
             let fake = Fake::with_live(left);
             let out = run_down(&fake).unwrap_or_else(|e| panic!("{left:?}: {e}"));
             assert_eq!(fake.changes(), want, "{left:?}");
-            assert_operator_items(&out);
+            assert_sysadmin_items(&out);
             assert_down_calls_only_reads_and_removals(&fake);
         }
     }
@@ -1202,15 +1181,11 @@ mod tests {
         assert_eq!(fake.changes(), Vec::<&str>::new());
     }
 
-    // Error texts captured from live helm and kubectl runs.
-
     const HELM_NOT_FOUND: &str = "helm failed: Error: release: not found\n";
     const KUBECTL_NOT_FOUND: &str =
         "kubectl failed: Error from server (NotFound): namespaces \"sycophant-ingress\" not found\n";
     const HELM_UNREACHABLE: &str = "helm failed: Error: Kubernetes cluster unreachable: Get \"https://127.0.0.1:64079/version\": dial tcp 127.0.0.1:64079: connect: connection refused\n";
     const KUBECTL_UNREACHABLE: &str = "kubectl failed: The connection to the server 127.0.0.1:64079 was refused - did you specify the right host or port?\n";
-    /// A "not found" that is not about the release or namespace: client-go's
-    /// text when the kubeconfig has no such context.
     const KUBECTL_NO_CONTEXT: &str = "kubectl failed: Error in configuration: context was not found for specified context: k3d-sycophant\n";
     const NO_BINARY: &str = "failed to run helm: No such file or directory (os error 2)";
 
@@ -1250,7 +1225,6 @@ mod tests {
         }
     }
 
-    /// `docker port k3d-sycophant-serverlb` with ingress up.
     const PORTS_WITH_INGRESS: &str = "6443/tcp -> 0.0.0.0:64079\n\
         30443/tcp -> 127.0.0.1:30443\n\
         30444/tcp -> 0.0.0.0:443\n\

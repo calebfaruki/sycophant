@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# Offline: renders the command VAPs from the cluster chart and runs each case
-# directory through `kyverno test`, then checks that every rejection names its
-# field and that every template in the commands chart, rendered with the test
-# values, is admitted. No cluster.
-#
-#   bash tests/unit/command-vap/acceptance.sh
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -15,11 +9,11 @@ cp -R "$HERE/." "$WORK/"
 helm template c "$ROOT/charts/sycophant-cluster" -n kyverno \
   --api-versions policies.kyverno.io/v1/ValidatingPolicy \
   --show-only templates/command-vap.yaml >"$WORK/policy.yaml" || exit 1
-OPERATOR="https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#operator" # editorconfig-checker-disable-line
+SYSADMIN="https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#sysadmin" # editorconfig-checker-disable-line
 helm template c "$ROOT/charts/sycophant-cluster" -n kyverno \
   --api-versions policies.kyverno.io/v1/ValidatingPolicy \
   --set selfService.enabled=true \
-  --set-string "selfService.operator=$OPERATOR" \
+  --set-string "selfService.sysadmin=$SYSADMIN" \
   --show-only templates/command-vap.yaml >"$WORK/policy-self-service.yaml" ||
   exit 1
 
@@ -95,14 +89,14 @@ check("agent values flatten to command data",
       summary("agent-provision") == want,
       f"got: {summary('agent-provision')}")
 
-want = ("provision-tenant-8f6fc2b2f4", "sycophant-system",
+want = ("provision-tenant-b882bba5a1", "sycophant-system",
         {
-            "tenant": "8f6fc2b2f4", "capacity": "2Gi",
+            "tenant": "b882bba5a1", "capacity": "2Gi",
             "owner": (
                 # editorconfig-checker-disable-next-line
-                "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#operator"
+                "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#sysadmin"
             ),
-            "owner-hash": "027164b38d531173", "headscale.enabled": "true",
+            "owner-hash": "849670e33d33d02e", "headscale.enabled": "true",
             "headscale.serverUrl": "http://localhost:8080",
             "headscale.magicDns": "true", "headscale.baseDomain": "ts.local",
             "headscale.acme.enabled": "false",
@@ -208,17 +202,12 @@ yaml.safe_dump(
         "metadata": {"name": "command-vap-commands"},
         "policies": ["../policy.yaml"],
         "resources": [o + ".yaml" for o in sorted(rendered)],
-        "userinfo": "../operator.yaml",
+        "userinfo": "../sysadmin.yaml",
         "variables": "../values.yaml", "results": results
     },
     open(os.path.join(case, "kyverno-test.yaml"), "w")
 )
 
-# The walkthrough: the commands chart rendered from the example values files,
-# the way `sycoadm <kind> up -f` renders them. The toolset render carries a
-# digest-pinned image and its tools.yaml as `toolset.tools`, as the image push
-# and its md.sycophant.tools label supply them; the command VAP must admit it
-# and the inference render.
 ex = os.path.join(root, "examples", "sycoadm")
 
 def load(path):
@@ -377,7 +366,7 @@ for kind in ("inference", "toolset"):
                 "apiVersion": "cli.kyverno.io/v1alpha1", "kind": "Test",
                 "metadata": {"name": f"command-vap-walkthrough-{kind}"},
                 "policies": ["../policy.yaml"],
-                "resources": ["command.yaml"], "userinfo": "../operator.yaml",
+                "resources": ["command.yaml"], "userinfo": "../sysadmin.yaml",
                 "variables": "../values.yaml",
                 "results": [{
                     "policy": f"command-provision-{kind}",
@@ -392,21 +381,21 @@ for kind in ("inference", "toolset"):
 open(os.path.join(work, "checks"), "w").write("".join(checks))
 PY
 
-expect tenant-unknown-key provision-tenant-8f6fc2b2f4 "unknown key 'bogus'"
-expect tenant-from-serviceaccount provision-tenant-8f6fc2b2f4 \
+expect tenant-unknown-key provision-tenant-b882bba5a1 "unknown key 'bogus'"
+expect tenant-from-serviceaccount provision-tenant-b882bba5a1 \
   "admitted only for an issuer-prefixed user identity"
-expect tenant-missing-capacity provision-tenant-8f6fc2b2f4 \
+expect tenant-missing-capacity provision-tenant-b882bba5a1 \
   "a provision command must carry a valid 'capacity' quantity"
-expect tenant-missing-owner provision-tenant-8f6fc2b2f4 \
+expect tenant-missing-owner provision-tenant-b882bba5a1 \
   "carry an 'owner' that starts with the IdP issuer prefix"
-expect tenant-bad-owner-hash provision-tenant-8f6fc2b2f4 \
+expect tenant-bad-owner-hash provision-tenant-b882bba5a1 \
   "carry an 'owner-hash' that is 16 lowercase hex characters"
 expect tenant-name-mismatch provision-tenant-d9298a10d1 \
   "a provision command's name must be provision-tenant-<tenant>"
 expect tenant-owner-not-sender provision-tenant-10cc12a007 \
   "a provision command's 'owner' must equal its sender"
-expect tenant-targets provision-tenant-e07ba6258f ""
-expect tenant-targets provision-tenant-d5f1e46399 ""
+expect tenant-targets provision-tenant-6fbeeed656 ""
+expect tenant-targets provision-tenant-c4600f7cd3 ""
 expect tenant-targets provision-tenant-7c9786dd1b ""
 expect tenant-targets provision-tenant-81f1238129 "sycophant.md/target"
 expect tenant-targets provision-tenant-c59d4148b8 "sycophant.md/target"
@@ -462,8 +451,6 @@ expect toolset-commands provision-toolset-efa8efec6e \
 expect toolset-commands provision-toolset-d0a3630555 \
   "'tool.git-clone.arg.url.required' must"
 expect toolset-commands reap-toolset-3a6eb0790f "'image'"
-# An agent command names one model and gives each toolset its Secrets and
-# egress domains.
 expect agent-commands provision-agent-f0c711d6d4 "toolset not in 'toolsets'"
 expect agent-commands provision-agent-89e8d91f57 "toolset not in 'toolsets'"
 expect agent-commands provision-agent-7c6767e458 \
@@ -505,14 +492,10 @@ expect agent-commands provision-agent-b9ed80d2e7 "$archives_rule"
 expect agent-commands provision-agent-85560b3a97 ""
 expect agent-commands provision-agent-6392fd4c30 ""
 expect agent-commands provision-agent-06713697f9 ""
-# A sub-agent names its parent. The parent is never the target itself.
 expect agent-commands provision-agent-4e5f5c10bd "command's 'parent'"
 expect agent-commands provision-agent-d21ab58c47 ""
-# The same rules hold for a self-service sender: an issuer-prefixed tenant
-# owner on the selfService render.
 expect agent-self-service provision-agent-83ff6c98de \
   "two Secrets of one toolset on one path"
-# An agent name is capped at 49 characters.
 expect agent-commands provision-agent-160b4e433e "at most 49"
 expect agent-commands provision-agent-8f9bec6a62 ""
 expect agent-commands reap-agent-160b4e433e "at most 49"
@@ -538,21 +521,20 @@ expect slice-commands-validate-data reap-user-306B623CE6 "reap-user-<10hex>"
 expect slice-commands-validate-data reap-user-306b623cgz "reap-user-<10hex>"
 expect walkthrough-toolset provision-toolset-afa27b44d4 ""
 expect walkthrough-inference provision-inference-f5b5492557 ""
-expect tenant-headscale-bad-bool provision-tenant-8f6fc2b2f4 \
+expect tenant-headscale-bad-bool provision-tenant-b882bba5a1 \
   "a provision command's 'headscale.enabled' must be"
-expect tenant-headscale-no-serverurl provision-tenant-8f6fc2b2f4 \
+expect tenant-headscale-no-serverurl provision-tenant-b882bba5a1 \
   "non-empty 'headscale.serverUrl'"
-expect tenant-headscale-bad-serverurl provision-tenant-8f6fc2b2f4 \
+expect tenant-headscale-bad-serverurl provision-tenant-b882bba5a1 \
   "'headscale.serverUrl' must be an http or https URL"
-expect tenant-headscale-no-acme-email provision-tenant-8f6fc2b2f4 \
+expect tenant-headscale-no-acme-email provision-tenant-b882bba5a1 \
   "non-empty 'headscale.acme.email'"
-expect tenant-headscale-bad-basedomain provision-tenant-8f6fc2b2f4 \
+expect tenant-headscale-bad-basedomain provision-tenant-b882bba5a1 \
   "'headscale.baseDomain' must be a DNS name"
-expect tenant-headscale-bad-storageclass provision-tenant-8f6fc2b2f4 \
+expect tenant-headscale-bad-storageclass provision-tenant-b882bba5a1 \
   "'headscale.storageClass' must be a Kubernetes name"
-expect tenant-headscale-bad-email provision-tenant-8f6fc2b2f4 \
+expect tenant-headscale-bad-email provision-tenant-b882bba5a1 \
   "'headscale.acme.email' must be a valid email address"
-# The user command's data contract: subject + agents + display name + handles.
 expect user-commands provision-user-4d5e6f7a81 ""
 expect user-commands provision-user-4d5e6f7a82 "comma list of DNS-safe names"
 expect user-commands provision-user-4d5e6f7a83 "handle.<channel>"
@@ -566,7 +548,6 @@ expect user-commands provision-user-4d5e6f7a87 \
   "a user command's 'display-name' must be non-empty"
 expect user-commands provision-user-4d5e6f7a88 \
   "a user command's 'display-name' must be non-empty"
-# A standing ServiceAccount credential cannot write a user command.
 expect user-from-serviceaccount provision-user-4d5e6f7a81 \
   "admitted only for an issuer-prefixed user identity"
 while IFS=$'\t' read -r res name detail; do

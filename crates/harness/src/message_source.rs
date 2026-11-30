@@ -18,14 +18,9 @@ pub(crate) struct InboundMessage {
     pub content: Vec<ContentBlock>,
     pub reply_channel_stream: Option<String>,
     pub sender: Sender,
-    /// Relay-minted id echoed on this message's turn-state and stream frames.
     pub message_id: String,
 }
 
-/// Abstraction over "subscribe to a UserMessage stream and pull the next
-/// message" so the reconnect loop in `SubscribeMessageSource` can be unit-tested
-/// without standing up a tonic server. `subscribe` is idempotent and may be
-/// called repeatedly to (re)establish the stream.
 #[async_trait::async_trait]
 trait SubscribeDriver: Send {
     async fn subscribe(&mut self) -> Result<(), String>;
@@ -143,9 +138,6 @@ mod tests {
     use proto_common::{content_block, TextBlock};
     use std::collections::VecDeque;
 
-    /// Mirrors the production `RelayDriver` invariants so the reconnect
-    /// loop's `subscribed` gate is actually exercised: `next()` errors when
-    /// not subscribed, and a failed `next()` invalidates the subscription.
     struct MockDriver {
         subscribe_queue: VecDeque<Result<(), String>>,
         next_queue: VecDeque<Result<UserMessage, String>>,

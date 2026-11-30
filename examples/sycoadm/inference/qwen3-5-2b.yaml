@@ -1,13 +1,3 @@
-# An in-cluster llama.cpp model. The `server` block makes it local: the harness
-# dials its inf-qwen3-5-2b Service on the fixed port 8080, so it carries no
-# baseUrl. llama.cpp mmaps the GGUF, so memory must exceed the model on disk
-# plus the KV cache and runtime (Qwen3.5-2B Q4_K_M is ~1.28 GB). copy is the
-# delivery that needs no kubelet image-volume support. singleNodeException drops
-# the workload node selector and toleration for a one-node cluster. temp 0 is
-# greedy decoding. thinking false keeps the model's own default (its card: the
-# 2B does not think by default); llama.cpp would otherwise turn thinking on, and
-# at temp 0 this 2B then loops in its thinking until the output limit, so a
-# compact gets no summary.
 inference:
   name: qwen3-5-2b
   tenant: hello-world

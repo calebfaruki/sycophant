@@ -16,15 +16,9 @@ metadata:
     {{- include "sycophant.labels" . | nindent 4 }}
     app.kubernetes.io/component: relay-controller
 rules:
-  # The relay-identity ConfigMaps: read-only. RBAC is the first lock on the
-  # identity table; the Kyverno rule is the second. A relay that could write
-  # the table it reads could mint itself a binding into any agent.
   - apiGroups: [""]
     resources: ["configmaps"]
     verbs: ["get", "list", "watch"]
-  # Warning Events naming rejected identity ConfigMaps. ConfigMaps have no
-  # status subresource, so `kubectl describe configmap` is the operator's
-  # only surface for a row the relay refused.
   - apiGroups: ["events.k8s.io"]
     resources: ["events"]
     verbs: ["create", "patch"]

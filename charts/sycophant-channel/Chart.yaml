@@ -1,5 +1,4 @@
 apiVersion: v2
 name: sycophant-channel
-description: "A channel: how users reach the relay."
 version: 0.1.0
 appVersion: "0.1.0"

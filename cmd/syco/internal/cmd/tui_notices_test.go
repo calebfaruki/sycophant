@@ -1,5 +1,3 @@
-// The tests in this file cover the notices the TUI shows.
-
 package cmd
 
 import (
@@ -60,8 +58,6 @@ func TestTUITurnFailedShowsInTheTranscriptAsOneRedLine(t *testing.T) {
 	}
 }
 
-// The failed turn's streamed reply never reaches history, so the notice
-// must stay under the message it followed, not move below the next one.
 func TestTUITurnFailedStaysAboveTheNextMessageAfterItsTurnStarts(t *testing.T) {
 	const msgID = "msg-notice-stays"
 	_, d, s := tuiTurn(t, msgID)
@@ -97,8 +93,6 @@ func TestTUITurnFailedStaysShownAfterAReconnect(t *testing.T) {
 	}
 }
 
-// Another client's clear leaves the history shorter than the transcript
-// when the next turn starts, so the notice goes after every message.
 func TestTUITurnFailedStaysShownAfterTheHistoryShrinks(t *testing.T) {
 	const msgID = "msg-notice-shrink"
 	f, d, s := tuiTurn(t, msgID)
@@ -116,7 +110,6 @@ func TestTUITurnFailedStaysShownAfterTheHistoryShrinks(t *testing.T) {
 	}
 }
 
-// downClient fails every call these tests make with one gRPC status.
 type downClient struct {
 	relaypb.RelayGatewayClient
 	err error
@@ -154,7 +147,6 @@ func TestTUIFailedCallNoticesShowTheActionAndTheRelaysReason(t *testing.T) {
 	}
 }
 
-// The fake gateway has no ListAgents, so the picker's call fails.
 func TestTUIPickerShowsTheRelaysReasonForAFailedAgentList(t *testing.T) {
 	newClientEnv(t)
 	cfgDir, p, token := testProfile(t)

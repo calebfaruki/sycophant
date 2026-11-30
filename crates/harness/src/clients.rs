@@ -16,15 +16,11 @@ use toolset_proto::{TurnEvent, TurnRequest};
 
 type AuthenticatedChannel = InterceptedService<Channel, SaTokenInterceptor>;
 
-/// One LLM turn's stream of events.
 #[async_trait::async_trait]
 pub(crate) trait TurnSource: Send {
     async fn next_event(&mut self) -> Option<Result<TurnEvent, String>>;
 }
 
-/// Outcome of a `send_server_request_and_await`. Mirrors the relay gateway
-/// response variants but uses Rust-native types so the harness can
-/// pattern-match without parsing protobuf optionals everywhere.
 #[derive(Debug)]
 pub(crate) enum ServerRequestOutcome {
     Result(String),
@@ -53,27 +49,18 @@ impl From<SendServerRequestAndAwaitResponse> for ServerRequestOutcome {
     }
 }
 
-/// The harness's model-call seam. `turn` is served by `InferenceDispatch`,
-/// which dials the model directly. Tests back the seam with a fake without a
-/// live gRPC server.
 #[async_trait::async_trait]
 pub(crate) trait InferenceRpc: Send {
     async fn turn(&mut self, request: TurnRequest) -> Result<Box<dyn TurnSource>, String>;
 }
 
-/// RPC surface the harness needs from the relay gateway; every push goes to
-/// all of the agent's channel streams.
 #[async_trait::async_trait]
 pub(crate) trait RelayRpc: Send {
-    /// Push a fire-and-forget `ServerRequest`; the relay skips streams that
-    /// don't support `method`.
     async fn send_server_notification(
         &mut self,
         method: &str,
         params_json: &str,
     ) -> Result<bool, String>;
-    /// Push a `ServerRequest` and block on the matching `ClientResponse`.
-    /// `timeout_seconds = 0` lets the gateway pick a default.
     async fn send_server_request_and_await(
         &mut self,
         request_id: &str,
@@ -81,25 +68,16 @@ pub(crate) trait RelayRpc: Send {
         params_json: &str,
         timeout_seconds: u32,
     ) -> Result<ServerRequestOutcome, String>;
-    /// Push one streamed activity frame produced during a turn; the gateway
-    /// relays it unchanged. Returns the gateway's best-effort `delivered` bool.
     async fn deliver_stream_item(&mut self, item: StreamItem) -> Result<bool, String>;
-    /// Push the assistant reply, or a clear or compact entry (ChannelStreamSend).
     async fn deliver_reply(
         &mut self,
         kind: EntryKind,
         content: Vec<ContentBlock>,
     ) -> Result<bool, String>;
-    /// Push a sub-agent started, finished or stopped event.
     async fn deliver_sub_agent_event(&mut self, event: SubAgentEvent) -> Result<bool, String>;
-    /// Push a turn-state event; the relay records it as the agent's turn state.
     async fn deliver_turn_state(&mut self, turn_state: TurnStateEvent) -> Result<bool, String>;
 }
 
-/// Client for the relay gateway's internal listener. Carries the
-/// `harness.relay` SA token; multiplexes Subscribe (inbound user
-/// messages) and the channel-stream server-request methods over one HTTP/2
-/// connection.
 #[derive(Clone)]
 pub(crate) struct RelayClient {
     inner: RelayInternalClient<AuthenticatedChannel>,

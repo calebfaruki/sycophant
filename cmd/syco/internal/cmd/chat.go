@@ -23,9 +23,7 @@ import (
 )
 
 const (
-	// heartbeatInterval matches the relay's server-side heartbeat interval.
-	heartbeatInterval = 15 * time.Second
-	// deadConnectionTimeout ends a stream that receives no frame.
+	heartbeatInterval     = 15 * time.Second
 	deadConnectionTimeout = 2 * heartbeatInterval
 )
 
@@ -50,7 +48,6 @@ func newChatCmd() *cobra.Command {
 				return err
 			}
 
-			// The TUI handles agent selection if none is set.
 			if len(args) == 0 {
 				return runTUI(cfgDir, p, token)
 			}
@@ -74,9 +71,6 @@ func newChatCmd() *cobra.Command {
 				return fmt.Errorf("channel stream ingest: %w", err)
 			}
 
-			// Stream the reply. If the stream drops the command stops: the
-			// agent's conversation is shared, so after a drop this command
-			// cannot tell its own reply from someone else's.
 			out := cmd.OutOrStdout()
 			rs := &recvState{
 				messageID:       ingestResp.GetMessageId(),
@@ -99,17 +93,11 @@ var errTurnCancelled = errors.New("turn cancelled")
 var errConnectionLost = errors.New("lost the connection to the relay before the reply finished; " +
 	"the agent still has your message, run `syco chat` to read the reply")
 
-// isTerminal reports whether w is the process's stdout attached to a
-// terminal. Only then is output styled.
 func isTerminal(w io.Writer) bool {
 	f, ok := w.(*os.File)
 	return ok && f == os.Stdout && isatty.IsTerminal(f.Fd())
 }
 
-// --- Stream helpers ---
-
-// connectChannelStream dials the relay (or reuses conn), opens ChannelStreamReceive for
-// the agent and reads the ack.
 func connectChannelStream(ctx context.Context, server, agent string, conn *grpc.ClientConn) (connectedMsg, error) {
 	if conn == nil {
 		var err error
@@ -145,25 +133,17 @@ func readAck(stream grpc.ServerStreamingClient[commonpb.ChannelStreamOutbound]) 
 }
 
 type recvState struct {
-	// messageID is the relay's id for this command's message: only the
-	// frames of its turn are this command's.
 	messageID string
 	out       io.Writer
 	isTTY     bool
 	textBuf   strings.Builder
 
-	// channelStreamID is the open stream, where approval answers go.
 	channelStreamID string
 	in              io.Reader
-	// lines reads in from the first approval request on, so a turn with
-	// none never touches standard input.
-	lines <-chan string
-	// approvals wait for a line each, first in, first out.
-	approvals []toolApproval
+	lines           <-chan string
+	approvals       []toolApproval
 }
 
-// recvLoop reads frames until the turn completes, the stream breaks, or the
-// dead-connection timer fires.
 func (rs *recvState) recvLoop(
 	ctx context.Context,
 	client relaypb.RelayGatewayClient,
@@ -248,7 +228,6 @@ func (rs *recvState) handleFrame(frame *commonpb.ChannelStreamOutbound) (bool, e
 	return false, nil
 }
 
-// askApproval shows an approval request and queues it for a line of input.
 func (rs *recvState) askApproval(a toolApproval) {
 	rs.approvals = append(rs.approvals, a)
 	if rs.lines == nil {
@@ -258,8 +237,6 @@ func (rs *recvState) askApproval(a toolApproval) {
 	fmt.Fprintln(rs.out, "approve? [y/N]")
 }
 
-// answerApproval sends the answer to the oldest queued approval request. A
-// failed send leaves the call unanswered, which the harness takes as a no.
 func (rs *recvState) answerApproval(ctx context.Context, client relaypb.RelayGatewayClient, approved bool) {
 	a := rs.approvals[0]
 	rs.approvals = rs.approvals[1:]
@@ -283,7 +260,6 @@ func (rs *recvState) renderStreamItem(item *commonpb.StreamItem) {
 
 func (rs *recvState) printToolLine(line string) {
 	if rs.isTTY {
-		// lipgloss.Fprintln downsamples colors to what the terminal supports.
 		lipgloss.Fprintln(rs.out, toolStyle.Render(line))
 		return
 	}

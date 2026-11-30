@@ -1,15 +1,3 @@
-# Store IAM/OIDC trust for -s3.iam.config. It carries only the cluster
-# trust: provider `cluster` accepts agent pod tokens from the cluster
-# apiserver with audience sycophant-objectstore, and the
-# agent-instructions-read role turns one into a 1-hour read-only credential
-# scoped to <bucket>/<token sub>/. The provider maps no default role, so a
-# cluster token reaches only a role whose trust names the cluster issuer. Its
-# key set is fetched from the apiserver over the mounted cluster root CA.
-#
-# The document carries the STS signingKey, the HMAC secret SeaweedFS uses to
-# sign STS session tokens, so it rides a Secret, not a ConfigMap. The key is
-# lookup-preserved across renders (like the admin key in secret.yaml) so a helm
-# upgrade never rotates it out and invalidates outstanding sessions.
 {{- $signingKey := randBytes 32 }}
 {{- $existing := (lookup "v1" "Secret" .Release.Namespace "seaweedfs-iam") }}
 {{- if $existing }}

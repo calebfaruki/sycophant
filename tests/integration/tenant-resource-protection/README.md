@@ -5,7 +5,7 @@ with the resources that define their security boundary. The
 `cluster-protect-security` ValidatingPolicy holds one validation per protected
 resource kind. Its match condition
 fires only for a caller inside the namespace it writes to, so cluster-admin and
-operator ServiceAccounts are not affected.
+sysadmin ServiceAccounts are not affected.
 
 The per-resource denials are checked offline in `tests/unit/kyverno-policies/`.
 The cluster-wide gVisor rule cannot be guarded at admission. Instead, the

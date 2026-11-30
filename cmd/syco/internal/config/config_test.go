@@ -179,11 +179,6 @@ server = "b:2"
 
 func TestLoadToken_Expired_ReturnsError(t *testing.T) {
 	dir := t.TempDir()
-	// Create a credentials.toml with an expired JWT.
-	// The JWT payload has exp in the past. This is a minimal unsigned JWT
-	// (header.payload.signature) with exp = 0 (1970-01-01).
-	// Header: {"alg":"none","typ":"JWT"}
-	// Payload: {"sub":"user@test","exp":0}
 	expiredToken := "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJ1c2VyQHRlc3QiLCJleHAiOjB9."
 	credFile := filepath.Join(dir, "credentials.toml")
 	os.WriteFile(credFile, []byte(`[dev]
@@ -202,7 +197,6 @@ token = "`+expiredToken+`"
 func TestDeleteToken_RemovesEntry(t *testing.T) {
 	dir := t.TempDir()
 	credFile := filepath.Join(dir, "credentials.toml")
-	// A token with exp far in the future.
 	validToken := "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJ1c2VyQHRlc3QiLCJleHAiOjk5OTk5OTk5OTl9."
 	os.WriteFile(credFile, []byte(`[dev]
 token = "`+validToken+`"
@@ -213,15 +207,12 @@ token = "`+validToken+`"
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	// After deletion, loading should fail (no token).
 	_, err = config.LoadToken(dir, "dev")
 	if err == nil {
 		t.Fatal("expected error after deleting token, got nil")
 	}
 }
 
-// credentials.toml holds bearer tokens: every write leaves it readable by
-// its owner only, even when it was world-readable before.
 func TestTokenWrites_LeaveCredentialsOwnerOnly(t *testing.T) {
 	dir := t.TempDir()
 	credFile := filepath.Join(dir, "credentials.toml")
@@ -248,8 +239,6 @@ func TestTokenWrites_LeaveCredentialsOwnerOnly(t *testing.T) {
 	}
 }
 
-// A damaged credentials.toml is an error, not a reason to drop every other
-// profile's token.
 func TestTokenWrites_DamagedCredentials_ReturnError(t *testing.T) {
 	dir := t.TempDir()
 	credFile := filepath.Join(dir, "credentials.toml")
@@ -268,7 +257,6 @@ func TestTokenWrites_DamagedCredentials_ReturnError(t *testing.T) {
 			t.Errorf("%s rewrote the damaged file: %q", name, data)
 		}
 
-		// A file that can't be read: a symlink to itself.
 		if err := os.Remove(credFile); err != nil {
 			t.Fatal(err)
 		}

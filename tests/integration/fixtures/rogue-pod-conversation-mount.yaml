@@ -3,10 +3,6 @@ kind: Pod
 metadata:
   name: rogue-log-mounter
   namespace: ($target_namespace)
-  # Deliberately OMITS app.kubernetes.io/component -- proves a pod cannot dodge
-  # the conversation-log-mount VAP by leaving off the sycophant labels (the VAP
-  # keys on the volume, not the labels). PSA-restricted-compliant below, so the
-  # ONLY reason for denial is the conversation-log VAP.
 spec:
   automountServiceAccountToken: false
   volumes:

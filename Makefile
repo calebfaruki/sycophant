@@ -1,5 +1,3 @@
-# Single source of truth for the release version.
-# Edit VERSION, run `make version`, commit Cargo.toml + charts together.
 VERSION := 0.1.0
 
 CHARTS := $(wildcard charts/sycophant-*/Chart.yaml)
@@ -22,10 +20,6 @@ lint-rust: ## rustfmt + clippy, warnings are errors
 lint-go: ## go vet on the syco CLI
 	cd cmd/syco && go vet ./...
 
-# The default idp keeps the always-on apiserver-trust render valid, so lint the
-# same shape. A component chart is linted with the name and minimal command its
-# installer always sets. The Kyverno policies always render; helm lint has no cluster
-# capabilities, so it logs the CRD-absent guard but still passes.
 .PHONY: lint-k8s
 lint-k8s: ## helm lint every chart
 	helm lint charts/sycophant-tenant
@@ -56,9 +50,6 @@ test-unit-rust: ## Inline #[cfg(test)] units across the workspace
 test-unit-go: ## Go unit tests for the syco CLI
 	cd cmd/syco && go test ./...
 
-# The policy fixtures are rendered from the chart on every run and are not
-# tracked. `--api-versions` stands in for the Kyverno CRDs. The acceptance
-# suites render the charts themselves. No cluster is contacted.
 .PHONY: test-unit-k8s
 test-unit-k8s: ## Render the policy fixtures, run them, then the chart acceptance suites
 	@helm template c charts/sycophant-cluster -n kyverno \
@@ -90,8 +81,8 @@ test-integration-k8s: ## Both chainsaw suites against the local cluster (turns s
 	chainsaw test tests/integration --config tests/integration/.chainsaw.yaml
 	helm upgrade sycophant charts/sycophant-cluster -n sycophant-system \
 		--reuse-values -f scripts/fixtures/cluster-values.yaml \
-		--set-string selfService.operator="$$(helm get values sycophant \
-		-n sycophant-system --all -o json | jq -r .idp.issuer)#operator" --wait
+		--set-string selfService.sysadmin="$$(helm get values sycophant \
+		-n sycophant-system --all -o json | jq -r .idp.issuer)#sysadmin" --wait
 	chainsaw test tests/self-service --config tests/integration/.chainsaw.yaml
 
 .PHONY: syco
@@ -99,7 +90,7 @@ syco: ## Build the Go syco CLI binary
 	cd cmd/syco && go build -o ../../target/syco .
 
 .PHONY: sycoadm
-sycoadm: ## Build the Rust sycoadm operator CLI binary
+sycoadm: ## Build the Rust sycoadm sysadmin CLI binary
 	CARGO_BUILD_JOBS=3 cargo build -p sycoadm --release
 	@cp target/release/sycoadm target/sycoadm
 

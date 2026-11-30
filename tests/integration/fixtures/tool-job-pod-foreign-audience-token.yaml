@@ -8,11 +8,6 @@ metadata:
     app.kubernetes.io/component: capability-job
     sycophant.md/agent: chainsaw-gvisor
 spec:
-  # A prompt-injected harness authors the tool-Job spec. Here it bakes a
-  # projected SA token at a HARNESS audience into the untrusted tool pod —
-  # credential movement into the sandbox. The gVisor VAP's capability-job
-  # audience pin must reject it: the only legitimate audience is
-  # tool.toolset.sycophant.md.
   automountServiceAccountToken: false
   containers:
     - name: toolset

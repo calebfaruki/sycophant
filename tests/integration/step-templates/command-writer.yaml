@@ -1,5 +1,3 @@
-# Grants `<issuer>#operator` configmap create in command_ns; pass command_ns via with.bindings, never a spec.bindings default.
-# The Role and RoleBinding are named for the test, since every test shares one namespace.
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: StepTemplate
 metadata:
@@ -15,7 +13,7 @@ spec:
         content: |
           . ../../../self-service/lib.sh
           kubectl create role "$NAME" -n "$COMMAND_NS" --verb=create --resource=configmaps
-          kubectl create rolebinding "$NAME" -n "$COMMAND_NS" --role="$NAME" --user="${ISSUER}#operator"
+          kubectl create rolebinding "$NAME" -n "$COMMAND_NS" --role="$NAME" --user="${ISSUER}#sysadmin"
   cleanup:
     - script:
         env:

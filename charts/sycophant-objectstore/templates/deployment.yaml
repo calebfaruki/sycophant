@@ -11,8 +11,6 @@ metadata:
     app.kubernetes.io/instance: {{ .Release.Name }}
 spec:
   replicas: 1
-  # The store holds a ReadWriteOnce PVC. RollingUpdate starts the new pod while
-  # the old one still holds the volume and it crash-loops, so tear down first.
   strategy:
     type: Recreate
   selector:
@@ -37,12 +35,6 @@ spec:
         - name: seaweedfs
           image: {{ .Values.image | quote }}
           imagePullPolicy: {{ .Values.pullPolicy | default "IfNotPresent" }}
-          # All-in-one: master, volume, filer, and s3 gateway in one process. The
-          # s3 gateway carries native STS and OIDC token verification; the admin
-          # static identity is read from -s3.config and the OIDC/IAM trust from
-          # -s3.iam.config. The s3 (8333) and filer (8888) ports are Service-exposed;
-          # the netpol admits the filer only for the instructions jobs. Master and
-          # volume ports stay internal and the netpol denies them.
           args:
             - server
             - -dir=/data
@@ -57,18 +49,12 @@ spec:
           ports:
             - { name: s3, containerPort: 8333 }
             - { name: filer, containerPort: 8888 }
-          # Gate readiness on the s3 gateway actually binding 8333 (STS loaded),
-          # not just the process starting, so helm --wait is truthful.
           readinessProbe:
             tcpSocket: { port: 8333 }
             initialDelaySeconds: 5
             periodSeconds: 5
           securityContext:
             allowPrivilegeEscalation: false
-            # SeaweedFS writes under -dir=/data (PVC) for master, volume, and
-            # filer leveldb, and opens unix-domain gRPC sockets under /tmp (an
-            # emptyDir). Nothing else needs to be writable, so the root fs stays
-            # read-only — required by the cluster pod VAP.
             readOnlyRootFilesystem: true
             capabilities: { drop: [ALL] }
           resources:
@@ -82,8 +68,6 @@ spec:
             - { name: tmp, mountPath: /tmp }
             - { name: s3-config, mountPath: /etc/seaweedfs/s3, readOnly: true }
             - { name: iam-config, mountPath: /etc/seaweedfs/iam, readOnly: true }
-            # The cluster root CA, to fetch the apiserver's service-account key
-            # set over TLS. The pod itself still holds no service-account token.
             - { name: cluster-ca, mountPath: /etc/seaweedfs/cluster-ca, readOnly: true }
       volumes:
         - name: data

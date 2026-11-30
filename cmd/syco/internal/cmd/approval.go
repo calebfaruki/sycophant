@@ -12,17 +12,13 @@ import (
 
 const requestToolApprovalMethod = "RequestToolApproval"
 
-// supportedMethods is sent on every ingest. The relay replaces a channel
-// stream's advertised set from each ingest that carries one.
 var supportedMethods = []string{requestToolApprovalMethod}
 
-// toolApproval is a request to approve one tool call before it runs.
 type toolApproval struct {
 	requestID string
 	tool      string
 	input     string
-	// dispatch is the sub-agent path, <sub>/<id>, when a sub-agent asks.
-	dispatch string
+	dispatch  string
 }
 
 func (a toolApproval) prompt() string {
@@ -33,8 +29,6 @@ func (a toolApproval) prompt() string {
 	return fmt.Sprintf("⚙ %s wants to run with input: %s", tool, input)
 }
 
-// toolApprovalOf reads a ServerRequest as an approval request. A request
-// with no id is a notification and gets no answer, so it is not one.
 func toolApprovalOf(sr *commonpb.ServerRequest) (toolApproval, bool) {
 	if sr.GetRequestId() == "" {
 		return toolApproval{}, false
@@ -53,7 +47,6 @@ func toolApprovalOf(sr *commonpb.ServerRequest) (toolApproval, bool) {
 	}, true
 }
 
-// approvalAnswer is the ingest that answers an approval request.
 func approvalAnswer(channelStreamID, requestID string, approved bool) *commonpb.ChannelStreamIngestRequest {
 	result, _ := json.Marshal(struct {
 		Approved bool `json:"approved"`
@@ -76,8 +69,6 @@ func approvesLine(line string) bool {
 	return false
 }
 
-// readLines hands r's lines over one at a time and closes the channel at
-// end of input. It holds at most one line while it waits for it to be taken.
 func readLines(r io.Reader) <-chan string {
 	lines := make(chan string)
 	go func() {

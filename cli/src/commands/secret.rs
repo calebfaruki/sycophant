@@ -95,7 +95,6 @@ fn do_list(scope: &Scope, cmd: SecretList) -> Result<(), String> {
     Ok(())
 }
 
-/// Whitespace-only counts as blank: the consumer trims before use.
 fn reject_blank(value: &str) -> Result<(), String> {
     if value.trim().is_empty() {
         return Err("stdin was empty, no secret value provided".into());

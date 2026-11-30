@@ -7,11 +7,6 @@ metadata:
     app.kubernetes.io/part-of: sycophant
     app.kubernetes.io/component: harness
 spec:
-  # No runtimeClassName: the harness runs on the kubelet-default
-  # runtime (runc).
-  # Suppresses kubelet's default kube-apiserver-audience token mount;
-  # the projected volume below provides a custom-audience token instead.
-  # Mirrors the chart-rendered harness Deployment.
   automountServiceAccountToken: false
   volumes:
     - name: harness-auth
@@ -21,8 +16,6 @@ spec:
               path: token
               audience: harness.relay.sycophant.md
               expirationSeconds: 3600
-    # The conversation-log-mount VAP admits a harness mounting its own
-    # ag-*-conversation PVC. The PVC need not exist: admission is the check.
     - name: conversation-data
       persistentVolumeClaim:
         claimName: ag-chainsaw-conversation

@@ -3,7 +3,6 @@ kind: Test
 metadata:
   name: reaper-delete-scope
 spec:
-  # Suspends the tenant file cleaner, so it runs alone.
   concurrent: false
   description: >
     The tenant file cleaner's only verbs on namespaces are get, list and

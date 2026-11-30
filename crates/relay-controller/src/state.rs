@@ -1,15 +1,3 @@
-//! In-memory state owned by the internet-facing gateway pod.
-//!
-//! The gateway does not own the agent's conversation; it lives in the
-//! per-agent harness, reached via the `HarnessClientPool`. The gateway owns
-//! the *live* surface:
-//!
-//! - `channel_streams` — server-minted channel_stream_id → outbound mpsc.
-//! - `last_turn_state` — per-agent last recorded phase, backing the
-//!   `GetTurnState` poll and the replay a newly opened stream gets.
-//! - `SubscriberRegistry` — per-agent broadcast bus the harness's
-//!   `Subscribe` stream drains; `ChannelStreamIngest` notifies it.
-
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,14 +13,10 @@ use crate::harness_client::HarnessClientPool;
 use crate::identity::IdentityTable;
 
 pub enum ServerRequestOutcome {
-    /// Client returned a successful result; payload is `result_json`.
     Result(String),
-    /// Client returned a structured error.
     Error(ClientResponseError),
 }
 
-/// Reasons a `send_server_request_and_await` call may fail without ever
-/// reaching the client OR after dispatching but before a response.
 #[derive(Debug)]
 pub enum ServerRequestError {
     UnknownChannelStream,
@@ -42,44 +26,21 @@ pub enum ServerRequestError {
     Disconnected,
 }
 
-/// Who opened a channel stream. ChannelStreamIngest admits only the same caller: a
-/// person-opened stream only its own subject, a channel-opened stream only that
-/// channel. A channel-opened stream also keeps the sender handle it was opened
-/// for, so every message re-resolves that handle against the live identity
-/// table and a removed handle binding cuts an open channel stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChannelStreamOpener {
     Person,
     Channel { channel: String, sender: String },
 }
 
-/// Server-side state for one registered channel stream. Created via
-/// `mint_channel_stream`; lifetime tied to the originating ChannelStreamReceive
-/// response stream.
 pub struct ChannelStreamEntry {
-    /// How the channel stream was opened; see [`ChannelStreamOpener`].
     pub opener: ChannelStreamOpener,
-    /// The subject that minted this channel stream. ChannelStreamIngest callers
-    /// must verify against this binding (PermissionDenied on mismatch),
-    /// so two subjects in one agent cannot reach each other's channel streams.
     pub subject: String,
-    /// The agent the minting subject names. The harness link checks
-    /// against this, because the harness knows agents and not subjects.
     pub agent: String,
     pub tx: mpsc::Sender<ChannelStreamOutbound>,
-    /// Client-advertised tool methods this channel stream can render. Updated
-    /// on every `ChannelStreamIngest` (last-sender-wins). The controller
-    /// refuses to dispatch a `ServerRequest` whose method is not in
-    /// this set.
     pub supported_methods: Mutex<HashSet<String>>,
-    /// Abort handle for the per-stream heartbeat task. `None` until
-    /// `spawn_heartbeat` runs for the channel stream.
     pub heartbeat_handle: Mutex<Option<AbortHandle>>,
 }
 
-/// Per-agent broadcast bus. The harness opens a `Subscribe`
-/// stream per agent and drains the matching sender; `ChannelStreamIngest`
-/// pushes inbound `UserMessage`s onto it. Capacity 16.
 #[derive(Default)]
 pub struct SubscriberRegistry {
     senders: RwLock<HashMap<String, broadcast::Sender<UserMessage>>>,
@@ -90,9 +51,6 @@ impl SubscriberRegistry {
         Self::default()
     }
 
-    /// Subscribe to an agent's bus, creating the sender on first use.
-    /// Returns a fresh receiver; the sender is retained so later
-    /// `notify` calls and additional subscribers share one bus.
     pub async fn subscribe_or_create(&self, agent: &str) -> broadcast::Receiver<UserMessage> {
         {
             let senders = self.senders.read().await;
@@ -107,9 +65,6 @@ impl SubscriberRegistry {
             .subscribe()
     }
 
-    /// Push a message onto an agent's bus. No-op (and no allocation)
-    /// when no subscriber has ever opened the agent — a message with
-    /// no harness listening is dropped.
     pub async fn notify(&self, agent: &str, message: UserMessage) {
         let senders = self.senders.read().await;
         if let Some(tx) = senders.get(agent) {
@@ -119,38 +74,19 @@ impl SubscriberRegistry {
 }
 
 pub struct GatewayState {
-    /// channel_stream_id (UUID, server-minted) → ChannelStreamEntry.
     channel_streams: RwLock<HashMap<String, ChannelStreamEntry>>,
-    /// Last recorded turn phase of one agent's conversation, whoever started
-    /// the turn. Backs `GetTurnState` and the replay on a fresh
-    /// ChannelStreamReceive, so a client that missed the pushed
-    /// `TurnStateEvent` (reconnect, late open) gets the relay-owned truth.
-    /// `reason`/`code` are populated only for `Failed`; empty otherwise.
     last_turn_state: RwLock<HashMap<String, TurnStateEvent>>,
-    /// Per-agent inbound user-message bus.
     subscribers: SubscriberRegistry,
-    /// The live identity table, swapped by the identity watcher on every
-    /// relay-identity ConfigMap delivery. It answers the agent list and
-    /// resolves channel handles to subjects; authorization itself is a
-    /// per-request Kubernetes review.
     identity: Arc<RwLock<IdentityTable>>,
-    /// call_id → the (subject, agent) that dispatched it. The harness
-    /// mints the call_id, so a CancelToolRequest — which carries no agent —
-    /// resolves its agent here.
     dispatched_calls: RwLock<HashMap<String, (String, String)>>,
     kube_client: Option<kube::Client>,
     namespace: String,
-    /// Pool of per-agent harness clients every forwarding handler dials.
     harness_clients: Arc<HarnessClientPool>,
     idp_issuer: String,
     idp_audience: String,
     idp_certificate_authority: String,
-    /// Keyed by (agent, request_id) so a `ClientResponse` from any of the
-    /// agent's channel streams resolves the awaiter.
     pending_server_requests:
         RwLock<HashMap<(String, String), oneshot::Sender<ServerRequestOutcome>>>,
-    /// Heartbeat interval. Each channel stream receives an empty `Heartbeat` frame
-    /// at this interval. `Duration::ZERO` disables heartbeats.
     heartbeat_interval: Duration,
 }
 
@@ -174,12 +110,10 @@ impl GatewayState {
         }
     }
 
-    /// Set the heartbeat interval. `Duration::ZERO` disables heartbeats.
     pub fn set_heartbeat_interval(&mut self, interval: Duration) {
         self.heartbeat_interval = interval;
     }
 
-    /// Construct a `GatewayState` with IdP configuration.
     pub fn new_with_idp(
         kube_client: Option<kube::Client>,
         namespace: String,
@@ -195,9 +129,6 @@ impl GatewayState {
         }
     }
 
-    /// Like [`GatewayState::new`], but the harness pool dials `template`
-    /// (`{agent}` substituted) instead of the in-cluster Service DNS, so a
-    /// test can stand a harness up on a loopback port.
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn with_harness_template(
         kube_client: Option<kube::Client>,
@@ -210,13 +141,10 @@ impl GatewayState {
         }
     }
 
-    /// Shared handle on the live identity table. The identity watcher writes
-    /// through it; the agent-list answer and handle resolution read it.
     pub fn identity(&self) -> Arc<RwLock<IdentityTable>> {
         self.identity.clone()
     }
 
-    /// Returns the IdP configuration (issuer, audience, certificate_authority).
     pub fn idp_config(&self) -> (&str, &str, &str) {
         (
             &self.idp_issuer,
@@ -225,8 +153,6 @@ impl GatewayState {
         )
     }
 
-    /// Record which (subject, agent) dispatched a call, so a later
-    /// CancelToolRequest resolves its agent without a wire field.
     pub async fn record_dispatched_call(&self, call_id: &str, subject: &str, agent: &str) {
         self.dispatched_calls.write().await.insert(
             call_id.to_string(),
@@ -234,8 +160,6 @@ impl GatewayState {
         );
     }
 
-    /// The (subject, agent) a call_id was dispatched under, if the relay
-    /// has seen it since this process started.
     pub async fn dispatched_call(&self, call_id: &str) -> Option<(String, String)> {
         self.dispatched_calls.read().await.get(call_id).cloned()
     }
@@ -260,11 +184,6 @@ impl GatewayState {
         self.subscribers.notify(agent, message).await;
     }
 
-    /// Mint a fresh channel_stream_id (UUID), bind it to the minting subject
-    /// and that subject's agent, and store the tx for outbound routing.
-    /// Returns the channel_stream_id; the caller is responsible for echoing it
-    /// back to the client as the first frame of the outbound stream
-    /// (ChannelStreamAck).
     pub async fn mint_channel_stream(
         &self,
         opener: ChannelStreamOpener,
@@ -289,22 +208,17 @@ impl GatewayState {
 
     pub async fn unregister_channel_stream(&self, channel_stream_id: &str) {
         if let Some(entry) = self.channel_streams.write().await.remove(channel_stream_id) {
-            // Cancel the per-stream heartbeat task if running.
             if let Some(handle) = entry.heartbeat_handle.lock().await.take() {
                 handle.abort();
             }
         }
     }
 
-    /// Fan out a frame to all channel streams in `agent`. Returns the number
-    /// of channel streams the frame was delivered to (sends that succeeded).
     pub async fn send_to_agent(&self, agent: &str, msg: ChannelStreamOutbound) -> usize {
         let senders = self.agent_senders(agent).await;
         send_to_each(agent, senders, msg).await
     }
 
-    /// Clone the agent's stream senders, so no lock is held while a send
-    /// waits on a stream that isn't being read.
     async fn agent_senders(
         &self,
         agent: &str,
@@ -318,10 +232,6 @@ impl GatewayState {
             .collect()
     }
 
-    /// Spawn a per-stream heartbeat task. The task sends an empty
-    /// `Heartbeat` frame every configured heartbeat interval. Stores the
-    /// abort handle on the channel stream entry so `unregister_channel_stream` cancels
-    /// it. No-op when the interval is zero.
     pub async fn spawn_heartbeat(&self, channel_stream_id: &str) {
         let interval = self.heartbeat_interval;
         if interval.is_zero() {
@@ -334,7 +244,7 @@ impl GatewayState {
         let tx = entry.tx.clone();
         let task = tokio::spawn(async move {
             let mut ticker = tokio::time::interval(interval);
-            ticker.tick().await; // First tick is immediate, skip it.
+            ticker.tick().await;
             loop {
                 ticker.tick().await;
                 let msg = ChannelStreamOutbound {
@@ -349,12 +259,6 @@ impl GatewayState {
         *entry.heartbeat_handle.lock().await = Some(abort_handle);
     }
 
-    /// Return who opened a channel_stream_id and the `(subject, agent)` it is
-    /// bound to, in one read, or None if unknown. ChannelStreamIngest admits only
-    /// the caller that opened it. A caller that needs more than one field must
-    /// not take two locks: the channel stream can be unregistered between them,
-    /// leaving the second lookup empty while the first said the channel stream was
-    /// live.
     pub async fn channel_stream_binding(
         &self,
         channel_stream_id: &str,
@@ -372,13 +276,6 @@ impl GatewayState {
             })
     }
 
-    /// Record `event`'s state, reason and code as the agent's turn phase, and
-    /// send the whole `event` to every stream of the agent. The streams are
-    /// picked under the record's write lock, so a stream that replayed the
-    /// old record still gets this frame after it; the sends run after the
-    /// lock is released. The record is kept even when no stream is open, so a
-    /// later poll or open recovers it. Returns the number of channel streams
-    /// the frame was delivered to.
     pub async fn set_and_broadcast_turn_state(&self, agent: &str, event: TurnStateEvent) -> usize {
         let senders = {
             let mut records = self.last_turn_state.write().await;
@@ -399,17 +296,10 @@ impl GatewayState {
         send_to_each(agent, senders, msg).await
     }
 
-    /// Read the agent's recorded turn phase, IDLE when none is recorded.
     pub async fn turn_state_record(&self, agent: &str) -> TurnStateEvent {
         recorded_or_idle(&*self.last_turn_state.read().await, agent)
     }
 
-    /// Send the channel stream its agent's recorded turn phase (IDLE when
-    /// none) without modifying it. Used by `ChannelStreamReceive` right after
-    /// the initial `ChannelStreamAck`, so a stream opened mid-turn starts on
-    /// WORKING like every stream already open. `try_send`, so no lock waits
-    /// on a send; a stream that is already full drops the replay, and
-    /// GetTurnState still answers.
     pub async fn replay_turn_state(&self, channel_stream_id: &str) {
         let records = self.last_turn_state.read().await;
         let channel_streams = self.channel_streams.read().await;
@@ -423,10 +313,6 @@ impl GatewayState {
         let _ = entry.tx.try_send(msg);
     }
 
-    /// Replace the channel stream's advertised supported_methods set. Called by
-    /// `channel_stream_ingest` on every inbound request because the client may
-    /// change devices (each device declares its own renderer set).
-    /// Returns false if the channel stream is no longer registered.
     pub async fn update_supported_methods(
         &self,
         channel_stream_id: &str,
@@ -441,11 +327,6 @@ impl GatewayState {
         true
     }
 
-    /// Deliver a client's `ClientResponse` to whichever
-    /// `send_server_request_and_await` awaiter is parked on the matching
-    /// request_id. Returns true if a matching pending request was found
-    /// and the outcome delivered; false otherwise (unknown agent,
-    /// unknown request_id, or awaiter already dropped — all benign).
     pub async fn deliver_client_response(
         &self,
         agent: &str,
@@ -460,9 +341,6 @@ impl GatewayState {
         sender.send(outcome).is_ok()
     }
 
-    /// Fire-and-forget notification to all channel streams in `agent` that
-    /// support `method`. Empty `request_id` on the wire signals to the
-    /// client that no response is expected.
     pub async fn send_server_notification(
         &self,
         agent: &str,
@@ -501,15 +379,6 @@ impl GatewayState {
         Ok(())
     }
 
-    /// Send a server-initiated request to every channel stream in `agent`,
-    /// once at least one supports `method`, and await the matching
-    /// `ClientResponse`. The pending-request registry is agent-wide
-    /// so a response from any channel stream in the agent resolves it.
-    ///
-    /// Timeout cleanup is best-effort: on `Err(Timeout)` we remove the
-    /// pending slot so a late `ClientResponse` doesn't leak memory. A
-    /// late response arriving for a removed slot is dropped silently
-    /// (deliver_client_response returns false).
     pub async fn send_server_request_and_await(
         self: &Arc<Self>,
         agent: &str,
@@ -591,7 +460,6 @@ fn recorded_or_idle(records: &HashMap<String, TurnStateEvent>, agent: &str) -> T
     })
 }
 
-/// Send `msg` to each stream; returns how many sends succeeded.
 async fn send_to_each(
     agent: &str,
     senders: Vec<(String, mpsc::Sender<ChannelStreamOutbound>)>,
@@ -607,7 +475,6 @@ async fn send_to_each(
     delivered
 }
 
-/// Fixtures shared by the crate's unit tests.
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
@@ -616,7 +483,6 @@ pub(crate) mod test_support {
         Arc::new(GatewayState::new(None, "default".into()))
     }
 
-    /// Mint a person-opened channel stream for `subject` on `agent`.
     pub(crate) async fn mint_person(
         state: &GatewayState,
         subject: &str,
@@ -732,7 +598,6 @@ mod tests {
 
     #[tokio::test]
     async fn notify_unknown_agent_is_noop() {
-        // No subscriber has opened the agent → message dropped, no panic.
         let state = make_state();
         state
             .notify_subscriber(
@@ -753,7 +618,6 @@ mod tests {
         let state = make_state();
         let (tx, _rx) = mpsc::channel(4);
         let _id = mint_person(&state, "subject-ag", "ag", tx).await;
-        // No supported_methods advertised → unsupported.
         let err = state
             .send_server_notification("ag", "RevealPath", "{}".into())
             .await
@@ -810,7 +674,6 @@ mod tests {
         let state = make_state();
         let (tx, mut rx) = mpsc::channel(4);
         let _id = mint_person(&state, "subject-ag", "ag", tx).await;
-        // No supported_methods advertised → reject before dispatch.
         let result = state
             .send_server_request_and_await(
                 "ag",
@@ -872,7 +735,6 @@ mod tests {
                 )
                 .await
         });
-        // Drain the dispatched ServerRequest frame, then deliver a response.
         let _frame = tokio::time::timeout(Duration::from_secs(1), rx.recv())
             .await
             .expect("ServerRequest frame must be dispatched before await")

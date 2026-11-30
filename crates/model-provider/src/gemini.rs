@@ -5,8 +5,6 @@ use proto_common::{Message, ToolDefinition};
 use std::pin::Pin;
 
 pub struct GeminiProvider {
-    // Held for constructor-signature parity with ClaudeProvider/OpenAiProvider
-    // so a future real implementation lands without changing Format::build.
     #[allow(dead_code)]
     base_url: String,
 }

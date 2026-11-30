@@ -5,27 +5,19 @@ use shared::toolset::ToolsetSecret;
 
 use crate::conversation::MAX_ARCHIVES;
 
-/// What this harness serves: an agent, which talks to the relay, or a
-/// dispatch of a sub-agent, which talks to its parent agent's harness.
 pub(crate) enum Mode {
     Agent {
         relay_gateway_addr: String,
-        /// The image every sub-agent's harness runs, from `HARNESS_IMAGE`.
         harness_image: String,
     },
     Dispatch {
-        /// `<sub-agent>/<id>`, from `DISPATCH_PATH`.
         path: String,
-        /// The task the parent gave, from `MANDATE`.
         mandate: String,
-        /// The agent this sub-agent belongs to, from `PARENT`.
         parent: String,
     },
 }
 
 impl Mode {
-    /// The image a sub-agent's harness uses. Only an agent has one, so only
-    /// an agent starts sub-agents.
     pub(crate) fn harness_image(&self) -> Option<&str> {
         match self {
             Mode::Agent { harness_image, .. } => Some(harness_image),
@@ -33,8 +25,6 @@ impl Mode {
         }
     }
 
-    /// The agent whose workspace volume this harness's tool Jobs mount: a
-    /// sub-agent's parent, otherwise `agent`.
     pub(crate) fn workspace_agent<'a>(&'a self, agent: &'a str) -> &'a str {
         match self {
             Mode::Agent { .. } => agent,
@@ -45,33 +35,16 @@ impl Mode {
 
 pub(crate) struct HarnessConfig {
     pub mode: Mode,
-    /// Root under which this agent's instructions directory lives:
-    /// `<instructions_root>/<agent>` holds AGENTS.md, agents/ and skills/.
     pub instructions_root: PathBuf,
-    /// This harness's own agent name. Each harness is per-agent and
-    /// serves only its own agent's instructions.
     pub agent: String,
     pub max_iterations: u32,
     pub idle_gap_secs: u64,
-    /// Namespace this agent's tool Jobs are created in.
     pub namespace: String,
-    /// The toolsets this agent binds, from the comma list `TOOLSETS`. A
-    /// toolset outside it is never listed.
     pub toolsets: Vec<String>,
-    /// Each toolset's Secrets, keyed by toolset, from `TOOLSET_SECRETS`. Every
-    /// call of a toolset gets all of its Secrets.
     pub toolset_secrets: HashMap<String, Vec<ToolsetSecret>>,
-    /// Scheduling config (runtime class, tolerations, node selector) applied to
-    /// spawned tool Jobs, read once at boot from a mounted ConfigMap.
     pub scheduling_file: String,
-    /// Name of the per-agent headless Service that publishes each tool pod's
-    /// per-pod DNS record. Stamped into each tool Job as its `subdomain`, and the
-    /// middle DNS label the harness dials at
-    /// `<call-id>.<capability_service>.<namespace>.svc.cluster.local`.
     pub capability_service: String,
-    /// This agent's one model key, from `MODEL`.
     pub model: Option<String>,
-    /// How many archives a compact keeps, from `ARCHIVES` (1 to `MAX_ARCHIVES`).
     pub archives: u32,
 }
 
@@ -102,9 +75,6 @@ impl HarnessConfig {
             .and_then(|v| v.parse().ok())
             .unwrap_or(100);
 
-        // Max silence between inference events before a turn is failed as
-        // wedged. A local model's prompt read and thinking send no frames, so
-        // this must outlast a slow CPU model, not just the job's 10s heartbeat.
         let idle_gap_secs = std::env::var("IDLE_GAP_SECONDS")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -170,11 +140,6 @@ fn comma_list(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// Parse `TOOLSET_SECRETS`, a flat JSON object of
-/// `secret.<toolset>.<secret-name>` keys whose values are mount paths, into
-/// Secrets keyed by toolset. The key splits in three, so a Secret name may hold
-/// dots. Each Secret passes the `ToolsetSecret` checks, and two Secrets of one
-/// toolset may not share a path.
 pub(crate) fn parse_toolset_secrets(
     raw: &str,
 ) -> Result<HashMap<String, Vec<ToolsetSecret>>, String> {
@@ -243,8 +208,6 @@ mod tests {
         );
     }
 
-    // The env a sub-agent's Job gives its harness: no relay address and no
-    // harness image. Only this test sets these variables.
     #[test]
     fn a_sub_agent_env_with_no_relay_address_loads_with_no_image() {
         for (key, value) in [

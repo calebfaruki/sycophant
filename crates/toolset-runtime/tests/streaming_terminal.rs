@@ -1,14 +1,3 @@
-//! Terminal-frame behavior of the incremental streaming producer.
-//!
-//! Every `stream_frames` run ends in exactly one `ToolComplete`. These tests
-//! drive real child processes through the producer and read the whole frame
-//! stream to that terminal, pinning the exit code and error flag the terminal
-//! carries for each way a child can end: a normal zero exit, a normal non-zero
-//! exit, a cancel, a timeout, a self-signalled death, a failed spawn, and an
-//! image reference that could not be assembled. A separate case pins the loop
-//! guard: when one pipe reaches EOF while the other keeps emitting, the still
-//! open pipe's later lines must still stream.
-
 use proto_common::tool_result_frame::Frame;
 use proto_common::{ToolComplete, ToolOutcome, ToolResultFrame};
 use shared::scrub::ScrubSet;
@@ -51,8 +40,6 @@ fn stderr_text(frames: &[ToolResultFrame]) -> String {
         .join("\n")
 }
 
-/// Run the producer to its terminal, draining every frame it emits. The
-/// producer owns the sender, so its return drops the sender and ends the drain.
 async fn collect(
     cmd: tokio::process::Command,
     cancel: &CancellationToken,
@@ -79,8 +66,6 @@ fn sh(script: &str) -> tokio::process::Command {
     cmd
 }
 
-// A child that exits non-zero terminates the stream with a ToolComplete carrying
-// that exact exit code and flagged as an error.
 #[tokio::test]
 async fn non_zero_exit_terminal_carries_the_code_and_is_error() {
     let cancel = CancellationToken::new();
@@ -97,8 +82,6 @@ async fn non_zero_exit_terminal_carries_the_code_and_is_error() {
     );
 }
 
-// A child that exits zero terminates the stream with a non-error ToolComplete
-// carrying exit code 0.
 #[tokio::test]
 async fn zero_exit_terminal_is_not_an_error() {
     let cancel = CancellationToken::new();
@@ -112,8 +95,6 @@ async fn zero_exit_terminal_is_not_an_error() {
     );
 }
 
-// Cancelling a blocked child mid-run terminates the stream with the killed
-// sentinel: exit code -1 and an error terminal.
 #[tokio::test]
 async fn cancelled_run_terminal_is_the_killed_sentinel() {
     let cancel = CancellationToken::new();
@@ -135,8 +116,6 @@ async fn cancelled_run_terminal_is_the_killed_sentinel() {
     );
 }
 
-// A run that overruns its deadline terminates with the killed sentinel and a
-// timeout notice on stderr.
 #[tokio::test]
 async fn timed_out_run_terminal_is_the_killed_sentinel_with_a_notice() {
     let cancel = CancellationToken::new();
@@ -161,11 +140,6 @@ async fn timed_out_run_terminal_is_the_killed_sentinel_with_a_notice() {
     );
 }
 
-// A child that signals its own death (no cancel, no timeout) has no exit code;
-// the terminal falls back to the -1 sentinel.
-//
-// A signal-killed child yields `code() == None`, so the `unwrap_or(-1)`
-// fallback is the only source of the value.
 #[tokio::test]
 async fn signal_killed_child_terminal_falls_back_to_minus_one() {
     let cancel = CancellationToken::new();
@@ -182,8 +156,6 @@ async fn signal_killed_child_terminal_falls_back_to_minus_one() {
     );
 }
 
-// A command that cannot be spawned terminates with an error terminal at the -1
-// sentinel and a scrubbed stdout error frame instead of any tool output.
 #[tokio::test]
 async fn spawn_failure_terminal_is_the_error_sentinel() {
     let cancel = CancellationToken::new();
@@ -207,18 +179,9 @@ async fn spawn_failure_terminal_is_the_error_sentinel() {
     );
 }
 
-// An unassemblable image reference on stdout flags the terminal as an error even
-// when the child exits zero.
-//
-// An image-marker line whose scratch file is unreadable sets the producer's
-// `image_error` flag, which the terminal folds in via
-// `exit_code != 0 || image_error`.
 #[tokio::test]
 async fn unassemblable_image_marker_flags_the_terminal_error_on_zero_exit() {
     let cancel = CancellationToken::new();
-    // Emit an image-marker line (US-delimited) pointing at a path that does not
-    // exist, then exit clean. The producer cannot read the scratch file, so it
-    // marks an image error without the child failing.
     let frames = collect(
         sh("printf '\\037TOOLSET-IMAGE\\037image/png\\037/no/such/scratch.png\\n'; exit 0"),
         &cancel,
@@ -235,13 +198,9 @@ async fn unassemblable_image_marker_flags_the_terminal_error_on_zero_exit() {
     );
 }
 
-// When stdout reaches EOF while stderr keeps emitting, the still-open stderr
-// pipe's later lines still stream — the loop follows either pipe, not both.
 #[tokio::test]
 async fn asymmetric_pipe_eof_still_streams_the_open_pipe() {
     let cancel = CancellationToken::new();
-    // echo to stdout, close stdout, pause, then write to stderr. stdout EOFs
-    // well before stderr produces its line.
     let frames = collect(
         sh("echo out; exec 1>&-; sleep 0.2; echo err 1>&2"),
         &cancel,

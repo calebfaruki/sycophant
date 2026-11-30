@@ -1,7 +1,3 @@
-{{/*
-A sub-agent's harness env and instructions-sync env, for its dispatch Jobs.
-A sub-agent has no Deployment, so this is where its env lives.
-*/}}
 {{- if .Values.command.parent }}
 ---
 apiVersion: v1

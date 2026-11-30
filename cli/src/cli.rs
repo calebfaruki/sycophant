@@ -36,12 +36,10 @@ pub(crate) enum Command {
     Ingress(IngressCmd),
 }
 
-// --- setup / destroy (cluster — no --tenant) ---
-
 /// Stand up a sycophant-ready cluster from nothing: ensure the k3d cluster
 /// `sycophant` with the apiserver trusting the bundled Dex, install the gVisor
 /// node runtime, Cilium, Kyverno, the sycophant cluster layer, and Dex with the
-/// operator as its one password user (prompted on first run); scaffold the
+/// sysadmin as its one password user (prompted on first run); scaffold the
 /// global config. Idempotent.
 #[derive(Args)]
 pub(crate) struct SetupCmd {}
@@ -61,10 +59,8 @@ pub(crate) struct ConnectCmd {
     pub tenant: String,
 }
 
-// --- upgrade (validate the cluster, upgrade it, re-provision every tenant) ---
-
 /// Validate the cluster, upgrade the cluster chart, then re-provision every
-/// tenant through its provision command. Prompts for the operator password. Any
+/// tenant through its provision command. Prompts for the sysadmin password. Any
 /// failed cluster or tenant check exits non-zero with nothing applied, and the
 /// first failure while applying stops the run. `--check` runs validation only,
 /// making no changes.
@@ -74,8 +70,6 @@ pub(crate) struct UpgradeCmd {
     #[arg(long)]
     pub check: bool,
 }
-
-// --- tenant ---
 
 /// Operate on a tenant
 #[derive(Args)]
@@ -87,7 +81,7 @@ pub(crate) struct TenantCmd {
 #[derive(Subcommand)]
 pub(crate) enum TenantSub {
     /// Provision or re-provision a tenant through its provision command. Prompts
-    /// for the operator password. Renders the tenant provision command from
+    /// for the sysadmin password. Renders the tenant provision command from
     /// values (`tenant: {name, capacity}`; the name is free text), writes it, and
     /// waits for its installer, which upgrades the release in place. The capacity
     /// quota is set on first provision and not resized after
@@ -98,7 +92,7 @@ pub(crate) enum TenantSub {
 }
 
 /// Suspend the tenant: scales it to zero and keeps its data for the keepalive.
-/// Prompts for the operator password
+/// Prompts for the sysadmin password
 #[derive(Args)]
 pub(crate) struct TenantDown {
     /// the tenant's chosen name or its namespace
@@ -109,14 +103,12 @@ pub(crate) struct TenantDown {
 }
 
 /// Delete the tenant completely, including its PVCs/data (irreversible).
-/// Prompts for the operator password
+/// Prompts for the sysadmin password
 #[derive(Args)]
 pub(crate) struct TenantRemove {
     /// the tenant's chosen name or its namespace
     pub name: String,
 }
-
-// --- secret ---
 
 /// Manage secrets
 #[derive(Args)]
@@ -163,8 +155,6 @@ pub(crate) struct SecretDelete {
     pub tenant: String,
 }
 
-// --- provision commands rendered from a values file ---
-
 /// Install or remove a user through its provision and reap commands
 #[derive(Args)]
 pub(crate) struct UserCmd {
@@ -174,16 +164,16 @@ pub(crate) struct UserCmd {
 
 #[derive(Subcommand)]
 pub(crate) enum UserSub {
-    /// Render the provision command from values, write it as the operator, and
-    /// wait for its installer. Prompts for the operator password. A leftover
+    /// Render the provision command from values, write it as the sysadmin, and
+    /// wait for its installer. Prompts for the sysadmin password. A leftover
     /// command of the same name is replaced; a rejected command or a failed
     /// install exits non-zero
     Up(Up),
     Down(UserDown),
 }
 
-/// Remove a user: write its reap command as the operator and wait for
-/// the uninstall. Prompts for the operator password. A failed uninstall leaves
+/// Remove a user: write its reap command as the sysadmin and wait for
+/// the uninstall. Prompts for the sysadmin password. A failed uninstall leaves
 /// the reap command and exits non-zero
 #[derive(Args)]
 pub(crate) struct UserDown {
@@ -213,7 +203,6 @@ pub(crate) struct Values {
 }
 
 impl Values {
-    /// The `helm template` arguments, in the order given.
     pub(crate) fn helm_args(&self) -> Vec<String> {
         let files = self
             .files
@@ -227,8 +216,6 @@ impl Values {
     }
 }
 
-// --- components (toolset, agent, inference, channel) ---
-
 #[derive(Args)]
 pub(crate) struct ComponentCmd {
     #[command(subcommand)]
@@ -237,16 +224,16 @@ pub(crate) struct ComponentCmd {
 
 #[derive(Subcommand)]
 pub(crate) enum ComponentSub {
-    /// Render the provision command from values, write it as the operator, and
-    /// wait for its installer. Prompts for the operator password. A leftover
+    /// Render the provision command from values, write it as the sysadmin, and
+    /// wait for its installer. Prompts for the sysadmin password. A leftover
     /// command of the same name is replaced; a rejected command or a failed
     /// install exits non-zero
     Up(Up),
     Down(ComponentDown),
 }
 
-/// Remove a component: write its reap command as the operator and wait for the
-/// uninstall. Prompts for the operator password. A failed uninstall leaves the
+/// Remove a component: write its reap command as the sysadmin and wait for the
+/// uninstall. Prompts for the sysadmin password. A failed uninstall leaves the
 /// reap command and exits non-zero
 #[derive(Args)]
 pub(crate) struct ComponentDown {
@@ -256,8 +243,6 @@ pub(crate) struct ComponentDown {
     #[arg(long)]
     pub tenant: String,
 }
-
-// --- ingress ---
 
 /// Give the cluster one public address
 #[derive(Args)]

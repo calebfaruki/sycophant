@@ -1,8 +1,3 @@
-# Agent provision commands under the one-model, per-toolset Secrets and egress
-# shape. Every command names one model unless it tests the missing model, so
-# each refusal is about its own rule. Names are provision-agent-<first ten hex
-# of sha256(target)>.
-# a Secret for a toolset not in 'toolsets'
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -18,7 +13,6 @@ data:
   model: 'a'
   secret.hello-world.demo-key: '/home/agent/.ssh/id_ed25519'
 ---
-# egress for a toolset not in 'toolsets'
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -34,7 +28,6 @@ data:
   model: 'a'
   egress.hello-world: 'github.com'
 ---
-# a Secret with no path (empty value)
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -50,7 +43,6 @@ data:
   model: 'a'
   secret.hello-world.demo-key: ''
 ---
-# a Secret on a relative path
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -66,7 +58,6 @@ data:
   model: 'a'
   secret.hello-world.demo-key: 'home/agent/.ssh/id'
 ---
-# a Secret on the reserved path /workspace
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -82,7 +73,6 @@ data:
   model: 'a'
   secret.hello-world.demo-key: '/workspace'
 ---
-# a Secret under the reserved /etc/toolset
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -98,7 +88,6 @@ data:
   model: 'a'
   secret.hello-world.demo-key: '/etc/toolset/x'
 ---
-# two Secrets of one toolset on one path
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -115,7 +104,6 @@ data:
   secret.ssh.demo-key: '/home/agent/.ssh/id_ed25519'
   secret.ssh.local-key: '/home/agent/.ssh/id_ed25519'
 ---
-# a key whose Secret name is not a Secret name
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -131,7 +119,6 @@ data:
   model: 'a'
   secret.hello-world.Demo_Key: '/home/agent/.ssh/id_ed25519'
 ---
-# an egress domain with no dot
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -147,7 +134,6 @@ data:
   model: 'a'
   egress.hello-world: 'github'
 ---
-# a wildcard egress domain
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -163,7 +149,6 @@ data:
   model: 'a'
   egress.hello-world: '*.github.com'
 ---
-# no 'model' key
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -177,7 +162,6 @@ metadata:
 data:
   toolsets: 'stdlib'
 ---
-# no data at all, so no model
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -189,7 +173,6 @@ metadata:
     sycophant.md/command: 'true'
     app.kubernetes.io/part-of: sycophant
 ---
-# one model and zero toolsets: admitted
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -203,7 +186,6 @@ metadata:
 data:
   model: 'a'
 ---
-# two models
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -217,7 +199,6 @@ metadata:
 data:
   model: 'a,b'
 ---
-# two Secrets on distinct paths (one with a dotted name) and two domains: admitted
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -235,7 +216,6 @@ data:
   secret.ssh.local.key: '/home/agent/.ssh/id_rsa'
   egress.ssh: 'github.com,gitlab.com'
 ---
-# archives 0: refused, a compact must keep at least one archive
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -250,7 +230,6 @@ data:
   model: 'a'
   archives: '0'
 ---
-# archives -1: refused
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -265,7 +244,6 @@ data:
   model: 'a'
   archives: '-1'
 ---
-# archives 1.5: refused, not a whole number
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -280,7 +258,6 @@ data:
   model: 'a'
   archives: '1.5'
 ---
-# archives 010: refused, a leading zero
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -295,7 +272,6 @@ data:
   model: 'a'
   archives: '010'
 ---
-# archives ten: refused
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -310,7 +286,6 @@ data:
   model: 'a'
   archives: 'ten'
 ---
-# archives empty: refused
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -325,7 +300,6 @@ data:
   model: 'a'
   archives: ''
 ---
-# archives 1001: refused, above the cap of 1000
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -340,7 +314,6 @@ data:
   model: 'a'
   archives: '1001'
 ---
-# archives 2147483648: refused, above the cap
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -355,7 +328,6 @@ data:
   model: 'a'
   archives: '2147483648'
 ---
-# archives 1: admitted
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -370,7 +342,6 @@ data:
   model: 'a'
   archives: '1'
 ---
-# archives 10: admitted
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -385,7 +356,6 @@ data:
   model: 'a'
   archives: '10'
 ---
-# archives 1000: admitted, the cap
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -400,7 +370,6 @@ data:
   model: 'a'
   archives: '1000'
 ---
-# parent equals target: refused, an agent cannot be its own parent
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -415,7 +384,6 @@ data:
   model: 'a'
   parent: 'parent-self'
 ---
-# parent names another agent: admitted
 apiVersion: v1
 kind: ConfigMap
 metadata:

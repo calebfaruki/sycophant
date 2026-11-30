@@ -1,7 +1,3 @@
-//! The harness's one in-memory FIFO of people's messages.
-//!
-//! In memory only: a harness restart drops it.
-
 use std::collections::VecDeque;
 
 use proto_common::{sender, ContentBlock, Sender};
@@ -21,23 +17,16 @@ impl MessageQueue {
         self.ready.notify_one();
     }
 
-    /// Wait until a message is queued, without taking it.
     pub(crate) async fn wait_ready(&self) {
         while self.items.lock().await.is_empty() {
             self.ready.notified().await;
         }
     }
 
-    /// Take the oldest queued message, or `None` when a take-back emptied the
-    /// queue since `wait_ready` returned.
     pub(crate) async fn pop(&self) -> Option<InboundMessage> {
         self.items.lock().await.pop_front()
     }
 
-    /// Remove the newest queued message from the person `subject` and return
-    /// its content; `None` (nothing removed) when that person has none
-    /// queued. A message already taken for a turn is no longer queued, so the
-    /// running turn's message is never removed.
     pub(crate) async fn take_back(&self, subject: &str) -> Option<Vec<ContentBlock>> {
         let mut items = self.items.lock().await;
         let idx = items.iter().rposition(
@@ -47,8 +36,6 @@ impl MessageQueue {
     }
 }
 
-/// A sub-agent's messages from its agent or a person, each with its sender,
-/// folded into its turn before its next model request.
 #[derive(Clone, Default)]
 pub(crate) struct Inbox(std::sync::Arc<std::sync::Mutex<Vec<(Sender, String)>>>);
 
@@ -57,7 +44,6 @@ impl Inbox {
         self.0.lock().unwrap().push((sender, message));
     }
 
-    /// Take every message, oldest first.
     pub(crate) fn drain(&self) -> Vec<(Sender, String)> {
         std::mem::take(&mut *self.0.lock().unwrap())
     }
@@ -83,10 +69,6 @@ mod tests {
         content.map(|c| content_text(&c))
     }
 
-    // A take-back removes the caller's newest queued message and returns its
-    // content. Another person's queued message and the message of the turn
-    // already running are never removed, so with nothing of the caller's
-    // left queued it takes nothing.
     #[tokio::test]
     async fn take_back_only_removes_the_callers_newest_queued_message() {
         let queue = MessageQueue::default();

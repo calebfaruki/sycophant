@@ -1,8 +1,5 @@
 {{- $channel := .Values.name }}
 ---
-# Tailnet node identity for the tailnet channel (fixed name: see channel.yaml).
-# Bound to the channel's own ServiceAccount, never the relay's: the relay holds
-# no Secrets RBAC, and only the channel keeps its tailnet identity.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

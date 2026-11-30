@@ -2,8 +2,6 @@ apiVersion: cli.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: dispatch-job-gate-as-sub-agent
-# The creator is sub-agent sub's harness. A sub-agent has no sub-agents, so
-# it may not dispatch, even a Job that is well formed in every other way.
 policies:
   - ../dispatch-job-gate/policy.yaml
 resources:

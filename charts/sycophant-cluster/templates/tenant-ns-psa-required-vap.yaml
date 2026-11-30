@@ -1,8 +1,3 @@
-# A namespace carrying app.kubernetes.io/part-of=sycophant-tenant switches on all
-# per-tenant policy wiring (RBAC generate, tokenreview CRBs, the pod VAP binding).
-# Labeling is the namespace creator's job, and a creator that adds only the part-of label would get a fully-wired tenant
-# namespace with NO Pod Security enforcement. This VAP fails that case closed: a
-# tenant-labeled namespace must also enforce the restricted Pod Security Standard.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:

@@ -16,8 +16,6 @@ spec:
       app.kubernetes.io/component: headscale
       app.kubernetes.io/part-of: sycophant
   egress:
-    # kube-dns:53 with an L7 allowlist pinned to the control endpoints, so only
-    # these names resolve. L7 (never L4-only) closes the DNS-tunnel hole.
     {{- include "sycophant.dnsEgress" . | nindent 4 }}
           rules:
             dns:

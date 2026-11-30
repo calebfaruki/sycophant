@@ -23,23 +23,8 @@ import (
 	commonpb "github.com/sycophant-md/sycophant/cmd/syco/internal/proto/sycophant/common/v1"
 )
 
-// testAgent is the agent the test profile names.
 const testAgent = "a-test"
 
-// fakeGateway plays the relay's client-facing protocol on a loopback port.
-// It acks every ChannelStreamReceive with a fresh channel stream ID and then sends only
-// the frames a test pushes onto that stream. It acks a user message's
-// ChannelStreamIngest with messageID, and from then on the agent's one
-// conversation holds the user's message. An ingest that answers a
-// ServerRequest is acked as it is and touches no history. Every ingest is
-// recorded. It answers GetConversationHistory with the agent's entries and
-// GetTurnState IDLE.
-// It records every CancelTurn and answers it cancelled, every
-// TakeBackMessage and answers it taken false, and every ClearContext and
-// CompactContext: clear empties the history, compact leaves it, and each
-// that succeeds sends its entry frame to every open stream, as the relay
-// does. These are the defaults; the set*, fail* and hold* helpers change
-// them.
 type fakeGateway struct {
 	relaypb.UnimplementedRelayGatewayServer
 
@@ -59,8 +44,7 @@ type fakeGateway struct {
 	streamCh chan *fakeStream
 	ingestCh chan struct{}
 
-	ingests []*commonpb.ChannelStreamIngestRequest
-	// responseCh carries each ingest that answers a ServerRequest.
+	ingests    []*commonpb.ChannelStreamIngestRequest
 	responseCh chan *commonpb.ChannelStreamIngestRequest
 
 	cancelCh  chan *commonpb.CancelTurnRequest
@@ -69,7 +53,6 @@ type fakeGateway struct {
 	takeBackCh chan *commonpb.TakeBackMessageRequest
 	takeBack   string
 
-	// contextCh carries "clear" or "compact" for each call.
 	contextCh  chan string
 	contextErr error
 
@@ -82,9 +65,7 @@ type fakeGateway struct {
 
 	subAgents   []string
 	subAgentLog []*commonpb.HistoryEntry
-	// subAgentCh carries each ListSubAgents, ReadSubAgentLog,
-	// MessageSubAgent and StopSubAgent request.
-	subAgentCh chan any
+	subAgentCh  chan any
 
 	agentsReply *commonpb.ListAgentsResponse
 }
@@ -104,17 +85,12 @@ func (f *fakeGateway) setAgentsReply(r *commonpb.ListAgentsResponse) {
 	f.agentsReply = r
 }
 
-// agentsNamed is a copy of the agent each ChannelStreamReceive and each
-// GetConversationHistory named so far, in order.
 func (f *fakeGateway) agentsNamed() (receives, histories []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.receiveAgents...), append([]string(nil), f.historyAgents...)
 }
 
-// fakeStream is one open ChannelStreamReceive. Frames pushed onto it are sent in
-// order; end() closes the stream after every pushed frame has gone out.
-// entries carries the frames a clear or compact sends.
 type fakeStream struct {
 	channelStreamID string
 	frames          chan *commonpb.ChannelStreamOutbound
@@ -157,14 +133,12 @@ func startFakeGateway(t *testing.T) *fakeGateway {
 	return f
 }
 
-// setHistory makes the agent's conversation exactly these entries.
 func (f *fakeGateway) setHistory(entries ...*commonpb.HistoryEntry) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.history = append([]*commonpb.HistoryEntry(nil), entries...)
 }
 
-// appendHistory adds entries to the agent's conversation.
 func (f *fakeGateway) appendHistory(entries ...*commonpb.HistoryEntry) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -177,15 +151,12 @@ func (f *fakeGateway) setTurnState(s commonpb.TurnState) {
 	f.turnState = s
 }
 
-// setMessageID makes the fake ack every later user message with id.
 func (f *fakeGateway) setMessageID(id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.messageID = id
 }
 
-// holdAcks makes every later user message's ack wait until release runs.
-// The message is recorded, and in the history, before then.
 func (f *fakeGateway) holdAcks() (release func()) {
 	hold := make(chan struct{})
 	f.mu.Lock()
@@ -194,23 +165,18 @@ func (f *fakeGateway) holdAcks() (release func()) {
 	return func() { close(hold) }
 }
 
-// failIngests makes every later user message's ingest fail with err. The
-// message is recorded but not added to the history.
 func (f *fakeGateway) failIngests(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.ingestErr = err
 }
 
-// failHistory makes every later GetConversationHistory fail with err.
 func (f *fakeGateway) failHistory(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.historyErr = err
 }
 
-// holdHistory makes every later GetConversationHistory wait until release
-// runs, then answer with the history as it is then.
 func (f *fakeGateway) holdHistory() (release func()) {
 	hold := make(chan struct{})
 	f.mu.Lock()
@@ -219,14 +185,12 @@ func (f *fakeGateway) holdHistory() (release func()) {
 	return func() { close(hold) }
 }
 
-// setTakeBack makes the next TakeBackMessage take a message with text.
 func (f *fakeGateway) setTakeBack(text string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.takeBack = text
 }
 
-// nextTakeBack waits for the next TakeBackMessage the client sends.
 func (f *fakeGateway) nextTakeBack(t *testing.T, timeout time.Duration) *commonpb.TakeBackMessageRequest {
 	t.Helper()
 	select {
@@ -253,16 +217,12 @@ func (f *fakeGateway) TakeBackMessage(
 	return resp, nil
 }
 
-// setContextErr makes every later ClearContext and CompactContext fail
-// with err.
 func (f *fakeGateway) setContextErr(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.contextErr = err
 }
 
-// nextContext waits for the next ClearContext ("clear") or CompactContext
-// ("compact") the client sends.
 func (f *fakeGateway) nextContext(t *testing.T, timeout time.Duration) string {
 	t.Helper()
 	select {
@@ -318,22 +278,18 @@ func (f *fakeGateway) sendEntry(kind commonpb.EntryKind) {
 	}
 }
 
-// setSubAgents makes ListSubAgents answer with paths.
 func (f *fakeGateway) setSubAgents(paths ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.subAgents = append([]string(nil), paths...)
 }
 
-// setSubAgentLog makes ReadSubAgentLog answer with entries, whatever the
-// path.
 func (f *fakeGateway) setSubAgentLog(entries ...*commonpb.HistoryEntry) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.subAgentLog = append([]*commonpb.HistoryEntry(nil), entries...)
 }
 
-// nextSubAgentCall waits for the next sub-agent request the client sends.
 func (f *fakeGateway) nextSubAgentCall(t *testing.T, timeout time.Duration) any {
 	t.Helper()
 	select {
@@ -383,7 +339,6 @@ func (f *fakeGateway) StopSubAgent(
 	return &commonpb.StopSubAgentResponse{}, nil
 }
 
-// nextStream waits for the next ChannelStreamReceive the client opens.
 func (f *fakeGateway) nextStream(t *testing.T, timeout time.Duration) *fakeStream {
 	t.Helper()
 	select {
@@ -395,7 +350,6 @@ func (f *fakeGateway) nextStream(t *testing.T, timeout time.Duration) *fakeStrea
 	}
 }
 
-// nextIngest waits for the next ChannelStreamIngest the client sends.
 func (f *fakeGateway) nextIngest(t *testing.T, timeout time.Duration) {
 	t.Helper()
 	select {
@@ -405,14 +359,12 @@ func (f *fakeGateway) nextIngest(t *testing.T, timeout time.Duration) {
 	}
 }
 
-// ingestLog is a copy of every ChannelStreamIngest request so far, in order.
 func (f *fakeGateway) ingestLog() []*commonpb.ChannelStreamIngestRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]*commonpb.ChannelStreamIngestRequest(nil), f.ingests...)
 }
 
-// nextResponse waits for the next ingest that answers a ServerRequest.
 func (f *fakeGateway) nextResponse(t *testing.T, timeout time.Duration) *commonpb.ChannelStreamIngestRequest {
 	t.Helper()
 	select {
@@ -424,7 +376,6 @@ func (f *fakeGateway) nextResponse(t *testing.T, timeout time.Duration) *commonp
 	}
 }
 
-// noResponse fails the test if the client answers a ServerRequest within d.
 func (f *fakeGateway) noResponse(t *testing.T, d time.Duration) {
 	t.Helper()
 	select {
@@ -434,14 +385,12 @@ func (f *fakeGateway) noResponse(t *testing.T, d time.Duration) {
 	}
 }
 
-// setCancelErr makes every later CancelTurn fail with err.
 func (f *fakeGateway) setCancelErr(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.cancelErr = err
 }
 
-// noCancel fails the test if the client sends CancelTurn within d.
 func (f *fakeGateway) noCancel(t *testing.T, d time.Duration) {
 	t.Helper()
 	select {
@@ -451,7 +400,6 @@ func (f *fakeGateway) noCancel(t *testing.T, d time.Duration) {
 	}
 }
 
-// noTakeBack fails if the client sends a TakeBackMessage within d.
 func (f *fakeGateway) noTakeBack(t *testing.T, d time.Duration) {
 	t.Helper()
 	select {
@@ -475,8 +423,6 @@ func (f *fakeGateway) CancelTurn(
 	return &commonpb.CancelTurnResponse{Cancelled: true}, nil
 }
 
-// failReceives makes the next n ChannelStreamReceive calls fail
-// Unavailable with reason before any ack.
 func (f *fakeGateway) failReceives(n int, reason string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -484,7 +430,6 @@ func (f *fakeGateway) failReceives(n int, reason string) {
 	f.receiveReason = reason
 }
 
-// attempts is how many ChannelStreamReceive calls the fake has had.
 func (f *fakeGateway) attempts() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -604,8 +549,6 @@ func (f *fakeGateway) GetTurnState(
 	return &commonpb.TurnStateEvent{State: f.turnState}, nil
 }
 
-// --- Protocol values ---
-
 func textContent(text string) []*commonpb.ContentBlock {
 	return []*commonpb.ContentBlock{{Block: &commonpb.ContentBlock_Text{Text: &commonpb.TextBlock{Text: text}}}}
 }
@@ -632,7 +575,6 @@ func parentAgentSender(agent string) *commonpb.Sender {
 	return &commonpb.Sender{From: &commonpb.Sender_ParentAgent{ParentAgent: agent}}
 }
 
-// turnStateFrame is a turn state for the turn of the user message messageID.
 func turnStateFrame(messageID string, state commonpb.TurnState) *commonpb.ChannelStreamOutbound {
 	return &commonpb.ChannelStreamOutbound{
 		Command: &commonpb.ChannelStreamOutbound_TurnState{
@@ -655,8 +597,6 @@ func serverRequestFrame(requestID, method, paramsJSON string) *commonpb.ChannelS
 	}
 }
 
-// streamTextFrames is one streamed text item of the turn of messageID:
-// start, one delta carrying text, stop.
 func streamTextFrames(messageID, itemID, text string) []*commonpb.ChannelStreamOutbound {
 	return []*commonpb.ChannelStreamOutbound{
 		streamItemFrame(messageID, itemID, func(si *commonpb.StreamItem) {
@@ -679,8 +619,6 @@ func streamItemFrame(messageID, itemID string, phase func(*commonpb.StreamItem))
 	return &commonpb.ChannelStreamOutbound{Command: &commonpb.ChannelStreamOutbound_StreamItem{StreamItem: si}}
 }
 
-// itemStopFrame is an item's stop. A tool item's stop carries how the call
-// went once it ran, and none when the model has only finished writing it.
 func itemStopFrame(messageID, itemID string, outcome commonpb.ToolOutcome) *commonpb.ChannelStreamOutbound {
 	return streamItemFrame(messageID, itemID, func(si *commonpb.StreamItem) {
 		si.Phase = &commonpb.StreamItem_Stop{Stop: &commonpb.ItemStop{Outcome: outcome}}
@@ -710,8 +648,6 @@ const (
 	outcomeCanceled = commonpb.ToolOutcome_TOOL_OUTCOME_CANCELED
 )
 
-// writeToolCall streams call itemID of tool name with input, then the stop
-// that says the model has written it.
 func writeToolCall(s *fakeStream, msgID, itemID, name, input string) {
 	s.push(toolStartFrame(msgID, itemID, name))
 	s.push(toolInputFrame(msgID, itemID, input))
@@ -725,8 +661,6 @@ func toolCallEntry(id, name, inputJSON string) *commonpb.HistoryEntry {
 	}}
 }
 
-// toolResultEntry is the result of call id as saved before outcomes were:
-// no outcome, not an error.
 func toolResultEntry(id string) *commonpb.HistoryEntry {
 	return &commonpb.HistoryEntry{Message: &commonpb.Message{
 		Role:       "tool",
@@ -741,8 +675,6 @@ const (
 	approvalInput  = `{"cmd":"ls /srv/ApprovalInputOcelot"}`
 )
 
-// approvalParams is an otherwise valid request's params_json for tool and
-// input.
 func approvalParams(t *testing.T, tool, input string) string {
 	t.Helper()
 	b, err := json.Marshal(map[string]string{"tool": tool, "input": input})
@@ -752,19 +684,11 @@ func approvalParams(t *testing.T, tool, input string) string {
 	return string(b)
 }
 
-// approvalRequest is an otherwise valid approval request for approvalTool
-// and approvalInput.
 func approvalRequest(t *testing.T, requestID string) *commonpb.ChannelStreamOutbound {
 	t.Helper()
 	return serverRequestFrame(requestID, approvalMethod, approvalParams(t, approvalTool, approvalInput))
 }
 
-// --- Client environment ---
-
-// newClientEnv starts a fake gateway and points a fresh SYCO_CONFIG_DIR at
-// it: one profile naming the fake as server and testAgent as agent,
-// with a JWT-shaped token that expires in an hour. Returns the fake and the
-// config directory.
 func newClientEnv(t *testing.T) (*fakeGateway, string) {
 	t.Helper()
 	f := startFakeGateway(t)
@@ -796,8 +720,6 @@ func futureToken(t *testing.T, exp time.Time) string {
 	return enc.EncodeToString([]byte(`{"alg":"none"}`)) + "." + enc.EncodeToString(payload) + ".sig"
 }
 
-// --- Running the chat command ---
-
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -815,8 +737,6 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-// chatRun is one `syco chat ...` executing through the root command in the
-// background.
 type chatRun struct {
 	stdout, stderr *syncBuffer
 	done           chan error
@@ -837,8 +757,6 @@ func startChatWithStdin(stdin io.Reader, args ...string) *chatRun {
 	return r
 }
 
-// wait returns the command's error, or fails the test if it has not
-// returned within timeout.
 func (r *chatRun) wait(t *testing.T, timeout time.Duration) error {
 	t.Helper()
 	select {

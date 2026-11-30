@@ -1,7 +1,3 @@
-# Criterion 35: an agent name is capped at 49 characters. Each 50-character
-# case has a 49-character twin with the same name shape and data that is
-# admitted, so only the length rule can refuse the 50-character one. Names are
-# <verb>-agent-<first ten hex of sha256(target)>, as commands.name builds them.
 apiVersion: v1
 kind: ConfigMap
 metadata:

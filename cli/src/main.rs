@@ -14,8 +14,6 @@ use cli::Command;
 fn main() {
     install_crash_reporter();
 
-    // clap handles `--help`/`--version` (exit 0) and usage errors (exit 2)
-    // natively; we keep exit 1 for runtime errors below.
     let cli = cli::Cli::parse();
 
     let result = match cli.command {
@@ -66,9 +64,6 @@ fn install_crash_reporter() {
             .unwrap_or(0);
         let name = format!("sycoadm-debug-{secs}.json");
 
-        // Crash reports land under the sycoadm config dir (<config>/crash),
-        // never the operator's cwd. Fall back to the temp dir if HOME is unset or
-        // the config dir isn't writable.
         let path = scope::config_dir()
             .map(|dir| dir.join("crash"))
             .filter(|dir| std::fs::create_dir_all(dir).is_ok())

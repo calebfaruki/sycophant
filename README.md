@@ -51,7 +51,7 @@ Sycophant ships as Helm charts. There are two ways in.
 make sycoadm syco
 export PATH="$PWD/target:$PATH"
 
-# Create the cluster. Prompts for an operator email and password; idempotent.
+# Create the cluster. Prompts for a sysadmin email and password; idempotent.
 # Every `up` below prompts for that password and waits for its installer.
 sycoadm setup
 
@@ -85,7 +85,7 @@ sycoadm connect --tenant hello-world
 mkdir -p ~/.config/syco
 sed 's/${TAILNET_RELAY_ADDR}/relay:9090/' examples/syco/config.toml > ~/.config/syco/config.toml
 
-syco login --email e2e-operator@sycophant.local
+syco login --email e2e-sysadmin@sycophant.local
 sycoadm user up -f examples/sycoadm/users/alice.yaml \
   --set "user.subject=https://127.0.0.1:30443/dex#$(syco whoami | awk '/^Subject:/ {print $2}')"
 

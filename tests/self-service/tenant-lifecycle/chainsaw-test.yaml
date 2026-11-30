@@ -3,7 +3,6 @@ kind: Test
 metadata:
   name: tenant-lifecycle
 spec:
-  # Real installs, so it runs alone.
   concurrent: false
   description: >
     Two tenant admins, each with an entitlement record, both provision a tenant
@@ -14,7 +13,7 @@ spec:
     does so on success, and leaves the provision-tenant-owner marker behind.
     The owner then holds create and delete on ConfigMaps and Secrets in the
     tenant, with no Secret read and no ConfigMap read beyond the default
-    agent command. The owner and the operator can both re-run the tenant;
+    agent command. The owner and the sysadmin can both re-run the tenant;
     a re-run keeps an existing owner grant and recreates a deleted one.
   timeouts:
     exec: 120s
@@ -121,7 +120,7 @@ spec:
               NS="tenant-$(tenant_hash "$(user "alice-$TOKEN")" "Team $TOKEN")"
               kubectl delete configmap,secret "owner-probe-$TOKEN" -n "$NS" --ignore-not-found
               kubectl delete secret "intruder-$TOKEN" -n "$NS" --ignore-not-found
-    - name: the-owner-and-the-operator-re-run-the-tenant
+    - name: the-owner-and-the-sysadmin-re-run-the-tenant
       try:
         - script:
             timeout: 600s
@@ -143,9 +142,7 @@ spec:
                 || { echo "the owner's re-run replaced or removed the existing grant (uid $BEFORE -> '$AFTER')"; exit 1; }
 
               kubectl delete role,rolebinding tenant-owner -n "$NS" --wait >/dev/null
-              # No entitlement record names the operator. The operator re-runs
-              # the tenant by its existing hash.
-              OP_UID=$(tenant_command "$NAME" "$OPERATOR" "$T" | as_admin "$OPERATOR" create -f - -o jsonpath='{.metadata.uid}')
+              OP_UID=$(tenant_command "$NAME" "$SYSADMIN" "$T" | as_admin "$SYSADMIN" create -f - -o jsonpath='{.metadata.uid}')
               wait_job_succeeded "$(installer_for "$OP_UID")"
               wait_owner_grant "$NS" "$A"
       cleanup:

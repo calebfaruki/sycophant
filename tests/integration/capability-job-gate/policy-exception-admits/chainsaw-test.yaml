@@ -7,7 +7,7 @@ spec:
   bindings:
     - name: tenant_ns
       value: (join('-', ['tenant', random('[a-z0-9]{8}')]))
-    - name: operator_ns
+    - name: sysadmin_ns
       value: sycophant-system
   steps:
     - name: create-tenant-ns
@@ -17,10 +17,8 @@ spec:
           bindings:
             - name: tenant_ns
               value: ($tenant_ns)
-    - name: ensure-operator-ns
+    - name: ensure-sysadmin-ns
       try:
-        # Guard, not a chainsaw-owned apply: sycophant-system is a shared
-        # operator namespace, so the test must never delete it on cleanup.
         - script:
             content: |
               set -euo pipefail
@@ -48,12 +46,8 @@ spec:
             check:
               ($error != null): true
               (contains($stderr, 'cluster-capability-job-gate')): true
-    - name: operator-grants-exception
+    - name: sysadmin-grants-exception
       try:
-        # The honored exception: resident in sycophant-system, selecting one Job
-        # by name. Runs before the residence probe so the settle below is proven
-        # long enough for an exception to load; the later deny cannot then be a
-        # load race.
         - apply:
             template: true
             resource:
@@ -61,7 +55,7 @@ spec:
               kind: PolicyException
               metadata:
                 name: allow-capability-job-shape
-                namespace: ($operator_ns)
+                namespace: ($sysadmin_ns)
               spec:
                 policyRefs:
                   - kind: ValidatingPolicy
@@ -87,8 +81,6 @@ spec:
             namespace: ($tenant_ns)
     - name: tenant-residence-not-honored
       try:
-        # Same type, same shape, same settle as the admit leg. Only the residence
-        # differs, so the deny is a residence assertion.
         - apply:
             template: true
             resource:
@@ -119,9 +111,9 @@ spec:
       finally:
         - script:
             env:
-              - name: OPERATOR_NS
-                value: ($operator_ns)
+              - name: SYSADMIN_NS
+                value: ($sysadmin_ns)
             content: |
               set -euo pipefail
               kubectl delete policyexception.policies.kyverno.io allow-capability-job-shape \
-                -n "$OPERATOR_NS" --ignore-not-found
+                -n "$SYSADMIN_NS" --ignore-not-found

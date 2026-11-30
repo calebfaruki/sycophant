@@ -1,8 +1,3 @@
-//! Ctrl-C and SIGTERM cleanup: restore terminal echo, remove the private
-//! temp files a command holds, run the command's undo list in reverse, then
-//! exit 130. The handler runs on its own thread, so it may take locks and
-//! spawn `stty`.
-
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,7 +11,6 @@ static FILES: Tracked = Tracked::new();
 pub(crate) static UNDOS: UndoList = UndoList::new();
 static INSTALL: Once = Once::new();
 
-/// Paths to remove if the command is interrupted.
 struct Tracked(Mutex<Vec<PathBuf>>);
 
 impl Tracked {
@@ -36,8 +30,6 @@ impl Tracked {
         }
     }
 
-    /// Remove every tracked path; one already gone, or never created, is not
-    /// an error.
     fn remove_all(&self) {
         if let Ok(files) = self.0.lock() {
             for f in files.iter() {
@@ -53,8 +45,6 @@ struct Entry {
     undo: Box<dyn FnOnce() -> Result<(), String> + Send>,
 }
 
-/// A change runs while holding the list, so a drain never starts mid-change
-/// and each undo runs once, whether the error path or the handler drains.
 pub(crate) struct UndoList(Mutex<Vec<Entry>>);
 
 pub(crate) struct Held<'a>(MutexGuard<'a, Vec<Entry>>);
@@ -127,7 +117,6 @@ fn set_echo(on: bool) {
         .status();
 }
 
-/// Turn terminal echo off until `echo_on`; an interrupt turns it back on.
 pub(crate) fn echo_off() {
     install();
     ECHO_OFF.store(true, Ordering::SeqCst);
@@ -139,8 +128,6 @@ pub(crate) fn echo_on() {
     ECHO_OFF.store(false, Ordering::SeqCst);
 }
 
-/// Remove `path` if the command is interrupted before `forget` is called.
-/// Called before the file is created, so no window leaves it untracked.
 pub(crate) fn track(path: PathBuf) {
     install();
     FILES.track(path);

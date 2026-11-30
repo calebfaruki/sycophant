@@ -1,7 +1,3 @@
-{{- /*
-The channel lifecycle: the provision-channel installer and its grant, the
-uninstall-channel reactor on a reap command.
-*/}}
 {{- if include "sycophant.renderKyverno" . }}
 ---
 {{ include "sycophant.provisionInstaller" (dict "ctx" $ "kind" "channel") }}

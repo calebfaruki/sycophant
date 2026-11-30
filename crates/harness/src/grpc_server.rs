@@ -1,5 +1,3 @@
-//! Serves `HarnessControl` (harness-proto) for relay-controller.
-
 use std::sync::Arc;
 
 use harness_proto::harness_control_server::HarnessControl;
@@ -25,24 +23,17 @@ use crate::dispatch_hub::DispatchHub;
 use crate::tool_router::{RelaySeam, ToolRouter};
 use crate::turn::{consume_turn_stream, EmitState, NullSink, TurnAbort};
 
-/// The fixed harness instruction that closes the one no-tools inference
-/// call writing a compaction summary over the current window.
 const COMPACT_INSTRUCTION: &str = "You are compacting this conversation. Write a summary of the \
 conversation so far that keeps every fact, decision, open task and piece of context needed to \
 carry on from here. Reply with the summary only.";
 
-/// Builds a client for the agent's model. The message loop and each
-/// compaction call take their own.
 pub(crate) type InferenceFactory = Arc<dyn Fn() -> Box<dyn InferenceRpc> + Send + Sync>;
 
 pub(crate) struct HarnessService {
     router: Arc<ToolRouter>,
     agent_state: Arc<AgentState>,
-    /// The agent's relay, for the clear and compact entries.
     relay: RelaySeam,
-    /// The agent's model, for the compaction call.
     inference: InferenceFactory,
-    /// How long the compaction call's stream may go without an event.
     idle_gap: std::time::Duration,
 }
 
@@ -63,11 +54,7 @@ impl HarnessService {
         }
     }
 
-    /// One no-tools inference call over `window` with the fixed compaction
-    /// instruction. Returns the model's summary text.
     async fn summarize(&self, mut window: Vec<Message>) -> Result<String, Status> {
-        // The call offers no tools, and a provider refuses tool calls and
-        // tool results in a request that declares none, so they go as text.
         window = window.into_iter().map(tool_turn_as_text).collect();
         window.push(Message {
             role: "user".into(),
@@ -113,8 +100,6 @@ impl HarnessService {
         Ok(summary)
     }
 
-    /// Send the log's last entry, a clear or compact entry, through the
-    /// message hook.
     async fn send_last_entry(&self) {
         let last = self.agent_state.log().read().await.snapshot(Some(1));
         let Some(entry) = last.entries.into_iter().next() else {
@@ -168,9 +153,6 @@ impl HarnessControl for HarnessService {
             .collect();
         let (tx, rx) = mpsc::channel(4);
         let _ = tx.send(Ok(ToolListUpdate { tools })).await;
-        // Hold the channel open until the client disconnects: dropping tx
-        // here would end the stream at once. The task ends when the
-        // receiver is dropped.
         tokio::spawn(async move {
             tx.closed().await;
         });
@@ -231,8 +213,6 @@ impl HarnessControl for HarnessService {
         &self,
         request: Request<TakeBackMessageRequest>,
     ) -> Result<Response<TakeBackMessageResponse>, Status> {
-        // `sender` is set by the relay to the caller's bound subject, so a
-        // person can only take back their own message.
         let req = request.into_inner();
         let content = self.agent_state.queue().take_back(&req.sender).await;
         Ok(Response::new(TakeBackMessageResponse {
@@ -271,8 +251,6 @@ impl HarnessControl for HarnessService {
         if window.is_empty() {
             return Err(Status::failed_precondition("nothing to compact"));
         }
-        // The summary is written before the rotation, so a failed model call
-        // leaves the window as it was.
         let summary = self.summarize(window).await?;
         log.write()
             .await
@@ -356,8 +334,6 @@ impl HarnessControl for HarnessService {
     }
 }
 
-// Tests for the client-facing dispatch / await / cancel handlers, driven
-// directly with no live gRPC server.
 #[cfg(test)]
 mod dispatch_await_cancel_tests {
     use super::*;
@@ -373,9 +349,6 @@ mod dispatch_await_cancel_tests {
     };
     use crate::tool_router::is_terminal_frame;
 
-    /// Spawn a pod that feeds `pre` through, parks on `gate`, then feeds `post`
-    /// and, when `err_after` is set, ends the stream on a frame error with no
-    /// terminal — the abnormal-end path.
     fn spawn_gated_pod(
         dispatch: &Arc<DispatchState>,
         pre: Vec<ToolResultFrame>,
@@ -434,7 +407,6 @@ mod dispatch_await_cancel_tests {
         .into_inner()
     }
 
-    /// Read `stream` until its terminal frame or its end.
     async fn collect(
         stream: <HarnessService as HarnessControl>::AwaitToolResultStream,
     ) -> Vec<ToolResultFrame> {
@@ -460,10 +432,6 @@ mod dispatch_await_cancel_tests {
         frames
     }
 
-    // Dispatch surfaces the minted call_id to the client BEFORE the call
-    // resolves. No pod claims the enqueued call, so it never terminates; the only
-    // way dispatch can return is by NOT waiting on the result — it enqueues,
-    // spawns the frame consumer, and returns the id.
     #[tokio::test]
     async fn dispatch_surfaces_the_minted_call_id_before_the_result() {
         let (svc, _root, _dispatcher) = service_and_root().await;
@@ -476,16 +444,10 @@ mod dispatch_await_cancel_tests {
         );
     }
 
-    // A CancelTool for an in-flight call fires the call's cancel token in the
-    // in-process dispatcher, which closes the call's Run stream to the pod.
-    // The claiming pod streams no terminal, so the call
-    // is still in-flight when the cancel arrives.
     #[tokio::test]
     async fn cancel_of_an_in_flight_call_forwards_to_the_toolset() {
         let (svc, _root, dispatcher) = service_and_root().await;
         let call_id = dispatch(&svc).await;
-        // A pod claims the call but streams nothing, so it stays in flight with
-        // its cancel token still registered.
         let capture = spawn_claiming_pod(&dispatcher, "Bash", "job-x");
         let claimed_id = claimed(&capture).await;
         assert_eq!(claimed_id, call_id);
@@ -501,23 +463,15 @@ mod dispatch_await_cancel_tests {
             resp.cancelled,
             "canceling an in-flight call reports it canceled"
         );
-        // The cancel fired the call's token exactly once: a second fire finds no
-        // token, proving the harness forwarded the cancel into the dispatcher
-        // rather than dropping it.
         assert!(
             !dispatcher.fire_call_cancel(&call_id).await,
             "the in-flight call's cancel token was fired exactly once"
         );
     }
 
-    // A CancelTool naming a call_id with no in-flight call reports that no
-    // call was canceled — and fires nothing in the dispatcher (there is nothing
-    // to cancel). A real in-flight call's token is left intact, so a stray fire
-    // is observable.
     #[tokio::test]
     async fn cancel_of_an_unknown_call_id_reports_none_canceled() {
         let (svc, _root, dispatcher) = service_and_root().await;
-        // A real call kept in flight, so its token is live for the survives check.
         let call_id = dispatch(&svc).await;
         let capture = spawn_claiming_pod(&dispatcher, "Bash", "job-x");
         claimed(&capture).await;
@@ -539,15 +493,6 @@ mod dispatch_await_cancel_tests {
         );
     }
 
-    // The live in-flight follow path: while a call is GENUINELY still in
-    // flight, a client that subscribes mid-stream receives the terminal frame
-    // through the live fan-out — not just the frames already buffered at
-    // subscribe time. The gated pod parks its consumer on the gate just
-    // before the terminal, so at subscribe the call is still present in the
-    // router's session map and its snapshot holds no terminal; the terminal is
-    // released (via the gate) only AFTER the client has subscribed, so it can
-    // reach the client only through the in-flight follow-loop, never the
-    // persisted-fallback path the sibling await test lands on.
     #[tokio::test]
     async fn await_follows_a_live_call_to_its_terminal_via_the_fan_out() {
         use tokio::sync::Notify;
@@ -565,10 +510,6 @@ mod dispatch_await_cancel_tests {
         let call_id = dispatch(&svc).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
 
-        // Subscribe while the call is genuinely in flight. `await_client_tool`
-        // snapshots the frames and subscribes to the fan-out synchronously before
-        // returning, so releasing the gate now forces the terminal down the
-        // live-follow loop, not the snapshot.
         let stream = subscribe(&svc, &call_id).await;
         gate.notify_one();
         let frames = collect(stream).await;
@@ -594,19 +535,6 @@ mod dispatch_await_cancel_tests {
         }
     }
 
-    // A client-driven call whose pod frame stream ends abnormally — one or two
-    // frames, then a frame-stream error with no terminal ToolComplete — must
-    // still terminate the client's await stream in a terminal outcome. When the
-    // pod's stream errors, `forward_result_frames` drops the call's result guard
-    // without marking it complete, so the guard injects a synthetic FAILED
-    // terminal into the call's drain; the session consumer publishes it and an
-    // awaiter following the live fan-out sees it. Every client-driven call must
-    // end in one of the three outcomes; a synthetic FAILED terminal is owed when
-    // the stream dies mid-call.
-    //
-    // The gated abnormal stream keeps the call genuinely in flight at subscribe,
-    // so the terminalless close is reached via the in-flight follow branch, not
-    // the persisted-fallback path.
     #[tokio::test]
     async fn await_of_an_abnormally_ended_live_call_ends_on_a_failed_terminal() {
         use tokio::sync::Notify;
@@ -625,8 +553,6 @@ mod dispatch_await_cancel_tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let stream = subscribe(&svc, &call_id).await;
 
-        // Release the gate: the pod's stream errors, and the dropped guard's
-        // FAILED terminal reaches the client.
         gate.notify_one();
         let frames = collect(stream).await;
 
@@ -651,8 +577,6 @@ mod dispatch_await_cancel_tests {
         }
     }
 
-    /// A service whose agent state is rooted at a fresh tempdir; frames persist at
-    /// `<root>/execution.json`.
     async fn service_and_root() -> (HarnessService, std::path::PathBuf, Arc<DispatchState>) {
         let root = tempfile::TempDir::new().unwrap().keep();
         let agent_state = Arc::new(AgentState::open(root.clone(), 10).await.unwrap());
@@ -680,8 +604,6 @@ mod dispatch_await_cancel_tests {
         (svc, root, dispatch)
     }
 
-    // An app-dispatched tool appends its frames to the agent's one
-    // execution.json; re-subscribe replays them filtered by call_id.
     #[tokio::test]
     async fn app_dispatch_persists_frames_to_the_agents_execution_json() {
         let (svc, root, dispatcher) = service_and_root().await;
@@ -695,8 +617,6 @@ mod dispatch_await_cancel_tests {
         let call_id = dispatch(&svc).await;
         assert!(!call_id.is_empty(), "dispatch surfaces the minted call_id");
 
-        // Let the consumer drain both frames and retire the session so the await is
-        // served from the persisted record on disk, not the live fan-out.
         tokio::time::sleep(Duration::from_millis(80)).await;
 
         let exec_json = root.join("execution.json");
@@ -726,7 +646,6 @@ mod dispatch_await_cancel_tests {
     }
 }
 
-// The agent's one conversation through the relay-facing surface.
 #[cfg(test)]
 mod context_tests {
     use super::*;
@@ -737,8 +656,6 @@ mod context_tests {
     use proto_common::{content_text, EntryKind};
     use std::fs;
 
-    /// A service over a tempdir whose `conversation.log` holds `log`, answering
-    /// model calls from `model`, and the relay it sends entries to.
     async fn service_with(
         log: &str,
         model: ScriptedTurns,
@@ -807,8 +724,6 @@ mod context_tests {
         }
     }
 
-    // History sends each call's saved outcome: none for a result saved before
-    // outcomes existed, failed for a call closed by a restart.
     #[tokio::test]
     async fn history_sends_each_tool_results_saved_outcome() {
         use proto_common::{Message, ToolCall, ToolOutcome};
@@ -859,10 +774,6 @@ mod context_tests {
         );
     }
 
-    // A clear or compact sent while a turn holds the turn slot waits for the
-    // turn to end: no error, no summary call and no change to the log until
-    // then, and once the turn ends the clear leaves one clear entry from the
-    // person who asked.
     #[tokio::test]
     async fn clear_and_compact_wait_for_a_running_turn_to_end() {
         let current = record("user", "mid-turn window");
@@ -913,9 +824,6 @@ mod context_tests {
         );
     }
 
-    // A compact and then a clear each leave one entry of their kind in the
-    // history read after it, from the person who asked, and each sends that
-    // entry through the message hook.
     #[tokio::test]
     async fn clear_and_compact_each_leave_and_send_one_entry_of_their_kind_from_the_person_who_asked(
     ) {
@@ -1001,10 +909,6 @@ mod context_tests {
         );
     }
 
-    // The compaction summary is one inference call over the current window
-    // that offers the model no tools. It carries the window's text, its tool
-    // calls and results included, as text with no tool roles, and it closes
-    // on a user message holding the compact instruction.
     #[tokio::test]
     async fn summary_request_is_one_no_tools_call_closing_with_the_compact_instruction() {
         let current = format!(
@@ -1086,7 +990,6 @@ mod context_tests {
     }
 }
 
-// The four sub-agent commands a person sends, served through the hub.
 #[cfg(test)]
 mod sub_agent_tests {
     use super::*;
@@ -1103,8 +1006,6 @@ mod sub_agent_tests {
     const PATH: &str = "sub/0a1b2c3d";
     const OTHER: &str = "sub/12345678";
 
-    /// A hub of one fake sub-agent attached at `PATH`, with `listed` ready,
-    /// and the service and router over the hub's own agent state.
     async fn one_sub_agent(
         listed: Vec<String>,
     ) -> (TestHub, HarnessService, Arc<ToolRouter>, ParentLink, Inbox) {

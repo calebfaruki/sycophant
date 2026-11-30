@@ -13,59 +13,30 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
 
-/// The agent's current conversation window at the conversation root:
-/// append-only ND-JSON, one JSON record per line in append order. Archives
-/// sit beside it as `conversation.log.<n>.gz`, written by logrotate on
-/// compact, 1 the newest.
 pub(crate) const CONVERSATION_FILENAME: &str = "conversation.log";
 
-/// The logrotate config the harness writes at boot, beside the log.
 const LOGROTATE_CONF_FILENAME: &str = "conversation.logrotate";
 
-/// The image's logrotate and gzip. logrotate's compiled-in compress command
-/// is `/bin/gzip`.
 const LOGROTATE: &str = "/bin/logrotate";
 const GZIP: &str = "/bin/gzip";
 
-/// The most archives an agent may keep; no archive is numbered above it.
 pub(crate) const MAX_ARCHIVES: u32 = 1000;
 
-/// The most uncompressed bytes one archive may hold when it is read.
 const ARCHIVE_READ_CAP: u64 = 16 * 1024 * 1024;
 
-/// The first line of the entry a compaction starts the new window with.
 const SUMMARY_PREFIX: &str = "Summary of the earlier conversation:\n\n";
 
-/// Storage backend for the agent's one conversation.
 #[async_trait]
 pub(crate) trait ConversationStore: Send + Sync {
-    /// Append a single event as one JSON line to `conversation.log`, in
-    /// arrival order. A write that fails part way is cut back, so the file
-    /// never keeps a partial line.
     async fn append_event(&self, entry: &LogEntry) -> Result<(), String>;
-    /// Read every event in `conversation.log`, in append order. A torn last
-    /// line is cut at startup; any other unparsable line is skipped.
     async fn read_all(&self) -> Result<Vec<LogEntry>, String>;
-    /// Empty `conversation.log` in place (same file, 0 bytes). A missing
-    /// file stays missing. Archives are not touched.
     async fn clear(&self) -> Result<(), String>;
-    /// Archive the current window: logrotate copies `conversation.log` into
-    /// `conversation.log.1.gz` and keeps the newest N archives. Archives above
-    /// N are then removed, then `conversation.log`. On Err,
-    /// `conversation.log` is as it was.
     async fn archive(&self) -> Result<(), String>;
-    /// Read the events of archive `conversation.log.<n>.gz`. `Ok(None)` when
-    /// no such file exists.
     async fn read_archive(&self, n: u64) -> Result<Option<Vec<LogEntry>>, String>;
 }
 
-/// Local-filesystem store at the conversation root (a directory on the
-/// per-agent conversation PVC): `conversation.log` plus its archives, and
-/// `conversation.log.1`, the copy a failed compact leaves, which it removes.
-/// Every other name at the root is never touched.
 pub(crate) struct LocalFsStore {
     root: PathBuf,
-    /// N: how many archives a compact keeps.
     archives: u32,
 }
 
@@ -75,9 +46,6 @@ impl LocalFsStore {
     }
 }
 
-/// Cut a last line with no closing newline (a write cut short by a crash)
-/// off the ND-JSON file at `path`, keeping every whole line. A missing, empty
-/// or newline-terminated file is left as it is.
 pub(crate) async fn cut_torn_tail(path: PathBuf) -> Result<(), String> {
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         let bytes = match fs::read(&path) {
@@ -104,8 +72,6 @@ pub(crate) async fn cut_torn_tail(path: PathBuf) -> Result<(), String> {
     .map_err(|e| format!("cut_torn_tail join error: {e}"))?
 }
 
-/// Parse ND-JSON text, skipping a blank line and warning on and skipping an
-/// unparsable one. `what` names the file in the warning.
 pub(crate) fn parse_ndjson<T: DeserializeOwned>(text: &str, what: &str) -> Vec<T> {
     let mut out = Vec::new();
     for line in text.lines() {
@@ -135,8 +101,6 @@ impl AppendTarget for fs::File {
     }
 }
 
-/// Write `line` whole, or cut the target back to its length before the
-/// write and return the write error.
 fn append_or_cut_back(target: &mut impl AppendTarget, line: &[u8]) -> Result<(), String> {
     let before = target
         .len()
@@ -152,8 +116,6 @@ fn append_or_cut_back(target: &mut impl AppendTarget, line: &[u8]) -> Result<(),
     Ok(())
 }
 
-/// `<logrotate> -f -s /dev/null <root>/conversation.logrotate`: forced, no
-/// state file, the harness's own config. Run by fork and exec, no shell.
 fn logrotate_command(logrotate: &Path, root: &Path) -> Command {
     let mut cmd = Command::new(logrotate);
     cmd.args(["-f", "-s", "/dev/null"])
@@ -161,17 +123,12 @@ fn logrotate_command(logrotate: &Path, root: &Path) -> Command {
     cmd
 }
 
-/// `<gzip> -dc -- <path>`: decompress an archive to stdout.
 fn gzip_command(gzip: &Path, path: &Path) -> Command {
     let mut cmd = Command::new(gzip);
     cmd.args(["-dc", "--"]).arg(path);
     cmd
 }
 
-/// Write the logrotate config for `<root>/conversation.log`: one absolute
-/// path, no glob, `rotate N`, `compress` and `copy` and nothing else.
-/// `copy` leaves the log in place, so a failed gzip loses nothing. Overwrites an
-/// older file whole.
 pub(crate) fn write_logrotate_conf(root: &Path, n: u32) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
@@ -190,9 +147,6 @@ pub(crate) fn write_logrotate_conf(root: &Path, n: u32) -> Result<(), String> {
         .map_err(|e| format!("failed to write {}: {e}", path.display()))
 }
 
-/// Run `logrotate` over the root's config, confirm it wrote a new
-/// `conversation.log.1.gz`, remove every archive above `n`, then remove
-/// `conversation.log`. On any error `conversation.log` is as it was.
 async fn archive_with(logrotate: &Path, root: &Path, n: u32) -> Result<(), String> {
     let newest = root.join(format!("{CONVERSATION_FILENAME}.1.gz"));
     let before = file_id(&newest).await;
@@ -207,7 +161,6 @@ async fn archive_with(logrotate: &Path, root: &Path, n: u32) -> Result<(), Strin
             exit_code(output.status),
             String::from_utf8_lossy(&output.stderr).trim()
         );
-        // A failed gzip leaves conversation.log.1, a copy of the intact log.
         let copy = root.join(format!("{CONVERSATION_FILENAME}.1"));
         match tokio::fs::remove_file(&copy).await {
             Ok(()) => {}
@@ -216,8 +169,6 @@ async fn archive_with(logrotate: &Path, root: &Path, n: u32) -> Result<(), Strin
         }
         return Err(err);
     }
-    // The last compact's .1.gz is still there, so only a different file
-    // shows a new archive.
     let after = file_id(&newest).await;
     if after.is_none() || after == before {
         return Err("logrotate exited 0 but did not rotate conversation.log".to_string());
@@ -236,7 +187,6 @@ async fn archive_with(logrotate: &Path, root: &Path, n: u32) -> Result<(), Strin
     .map_err(|e| format!("archive join error: {e}"))?
 }
 
-/// (dev, inode) of the regular file at `path`; `None` when there is none.
 async fn file_id(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     tokio::fs::metadata(path)
@@ -252,8 +202,6 @@ fn exit_code(status: ExitStatus) -> String {
         .map_or_else(|| "none".to_string(), |c| c.to_string())
 }
 
-/// logrotate keeps archives above N after N was lowered, so this is what
-/// holds the count at N.
 fn prune_archives(root: &Path, n: u32) -> Result<(), String> {
     for k in n.saturating_add(1)..=MAX_ARCHIVES {
         let path = root.join(format!("{CONVERSATION_FILENAME}.{k}.gz"));
@@ -266,9 +214,6 @@ fn prune_archives(root: &Path, n: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// Decompress the archive at `path` with `gzip` and parse its entries. A
-/// non-zero gzip exit is an error, never a short list, and output over
-/// `ARCHIVE_READ_CAP` is refused without waiting on gzip.
 async fn gunzip_entries(gzip: &Path, path: &Path) -> Result<Vec<LogEntry>, String> {
     use tokio::io::AsyncReadExt;
     let mut child = tokio::process::Command::from(gzip_command(gzip, path))
@@ -289,7 +234,6 @@ async fn gunzip_entries(gzip: &Path, path: &Path) -> Result<Vec<LogEntry>, Strin
         .await
         .map_err(|e| format!("could not be read ({e})"))?;
     if bytes.len() as u64 > ARCHIVE_READ_CAP {
-        // `kill_on_drop` stops a gzip blocked on the full pipe.
         return Err(format!(
             "is larger than {} MiB uncompressed",
             ARCHIVE_READ_CAP >> 20
@@ -313,7 +257,6 @@ fn parse_log(contents: &str) -> Vec<LogEntry> {
     parse_ndjson(contents, "conversation log")
 }
 
-/// Read and parse one log file; a missing file is empty.
 fn read_log_file(path: &Path) -> Result<Vec<LogEntry>, String> {
     match fs::read_to_string(path) {
         Ok(c) => Ok(parse_log(&c)),
@@ -379,9 +322,6 @@ impl ConversationStore for LocalFsStore {
     }
 }
 
-/// Hex SHA-256 of `bytes`. Used to fingerprint the system prompt an LLM
-/// ran under so audits can compare against the canonical instructions files
-/// without storing the prompt verbatim on every entry.
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(bytes);
@@ -427,7 +367,6 @@ pub(crate) struct AssistantAttribution {
 
 #[derive(Debug, Clone)]
 struct Entry {
-    /// RFC 3339 time of the append.
     ts: String,
     message: Message,
     sender: Option<Sender>,
@@ -453,9 +392,6 @@ impl From<LogEntry> for Entry {
     }
 }
 
-/// Rewrite one message as text only, for the no-tools compaction call and
-/// for ReadArchive: an assistant's tool calls become text lines after its
-/// own content, and a tool result becomes a user message holding its text.
 pub(crate) fn tool_turn_as_text(mut m: Message) -> Message {
     for call in std::mem::take(&mut m.tool_calls) {
         m.content.push(proto_common::text_block(format!(
@@ -480,13 +416,9 @@ pub(crate) fn tool_turn_as_text(mut m: Message) -> Message {
     m
 }
 
-/// Holds the proto `Message` directly — the harness gRPC handler passes it
-/// straight onto the wire without conversion.
 #[derive(Debug, Clone)]
 pub(crate) struct EntrySnapshot {
-    /// 1-indexed sequence in the log file.
     pub(crate) seq: u64,
-    /// RFC 3339 timestamp from the original append.
     pub(crate) ts: String,
     pub(crate) message: Message,
     pub(crate) sender: Option<Sender>,
@@ -507,8 +439,6 @@ impl EntrySnapshot {
     }
 }
 
-/// The agent's one conversation: the in-memory mirror of the current
-/// `conversation.log` window plus its store.
 pub(crate) struct ConversationLog {
     entries: Vec<Entry>,
     store: Arc<dyn ConversationStore>,
@@ -523,8 +453,6 @@ impl ConversationLog {
         }
     }
 
-    /// Replay the current window (`conversation.log` only, never an
-    /// archive) from `store` into a new in-memory log.
     pub(crate) async fn rebuild(store: Arc<dyn ConversationStore>) -> Result<Self, String> {
         let persisted = store.read_all().await?;
         let entries = persisted.into_iter().map(Entry::from).collect();
@@ -578,9 +506,6 @@ impl ConversationLog {
         .await
     }
 
-    /// Returns Err if the message has no content blocks and no tool calls —
-    /// persisting an empty assistant entry poisons the conversation log
-    /// (subsequent turns fail with API 400).
     pub(crate) async fn append_assistant(
         &mut self,
         message: Message,
@@ -601,9 +526,6 @@ impl ConversationLog {
             .await
     }
 
-    /// Give every tool call the model made that has no tool entry yet one
-    /// error entry holding `text` and saved with `outcome`, in call order.
-    /// Returns the closed calls' ids.
     pub(crate) async fn close_open_calls(
         &mut self,
         text: &str,
@@ -657,8 +579,6 @@ impl ConversationLog {
         Ok(())
     }
 
-    /// Cut the window to one clear entry from `sender`. On a failed truncate
-    /// the window is left as it was, so memory and disk agree.
     pub(crate) async fn clear(&mut self, sender: Sender) -> Result<(), String> {
         self.store.clear().await?;
         self.entries.clear();
@@ -676,10 +596,6 @@ impl ConversationLog {
         .await
     }
 
-    /// Archive the window, then start the new one with one compact entry
-    /// from `sender` holding `summary`. A failed archive leaves the window as
-    /// it was; a summary that cannot be appended after a good archive leaves
-    /// it empty.
     pub(crate) async fn compact(&mut self, summary: &str, sender: Sender) -> Result<(), String> {
         self.store.archive().await?;
         self.entries.clear();
@@ -728,13 +644,9 @@ impl ConversationLog {
                 .content
                 .iter()
                 .map(|block| match &block.block {
-                    // Redact produced-artifact image bytes from the persisted
-                    // log; keep the media type so the entry stays meaningful.
                     Some(content_block::Block::Image(img)) => {
                         image_block(img.media_type.clone(), Vec::new())
                     }
-                    // A file block is a reference (name/mime/size), not inline
-                    // bytes, so it persists unchanged, as does text/thinking.
                     _ => block.clone(),
                 })
                 .collect()
@@ -757,7 +669,6 @@ impl ConversationLog {
         }
     }
 
-    /// Up to `limit` newest entries of the window, oldest first; `None` or `Some(0)` returns all.
     pub(crate) fn snapshot(&self, limit: Option<usize>) -> ConversationSnapshot {
         let total = self.entries.len();
         let effective_limit = match limit {
@@ -958,9 +869,6 @@ mod tests {
         );
     }
 
-    // Closing the open calls saves each one with the given outcome, in call
-    // order, and returns their ids. The outcome survives a rebuild. A result
-    // saved before outcomes existed rebuilds with none.
     #[tokio::test]
     async fn close_open_calls_saves_each_open_call_with_its_outcome_and_returns_their_ids() {
         use proto_common::ToolOutcome;
@@ -1008,7 +916,6 @@ mod tests {
         );
     }
 
-    /// The entries as written to `conversation.log` under `root`.
     fn logged_entries(root: &Path) -> Vec<LogEntry> {
         read_log_file(&root.join(CONVERSATION_FILENAME)).unwrap()
     }
@@ -1151,9 +1058,6 @@ mod tests {
         assert_eq!(rebuilt_ts, original_ts, "ts must survive rebuild");
     }
 
-    // A user entry keeps who sent it: a person, a sub-agent, the parent
-    // agent or sycophant, in the snapshot and after a rebuild. An assistant
-    // entry has no sender.
     #[tokio::test]
     async fn each_user_entry_keeps_its_sender_through_a_rebuild() {
         let tmp = TempDir::new().unwrap();
@@ -1191,16 +1095,11 @@ mod tests {
         assert_eq!(senders_of(&rebuilt), want, "the sender survives a rebuild");
     }
 
-    // A tool-role image is persisted with its bytes emptied and its caption
-    // and tool_call_id kept.
     #[tokio::test]
     async fn tool_role_image_bytes_are_stripped_from_conversation_history() {
         let tmp = TempDir::new().unwrap();
         let mut log = ConversationLog::new(store_at(tmp.path()));
 
-        // A distinctive byte pattern: if it survives to disk the bytes leaked.
-        // Serde writes proto `bytes` as a comma-joined number array, so the
-        // marker is that serialized form.
         let payload: Vec<u8> = vec![222, 173, 190, 239];
         let marker = "222,173,190,239";
         let tool_msg = Message {
@@ -1259,8 +1158,6 @@ mod tests {
         );
     }
 
-    // A user-supplied input image stays byte-inline in conversation history,
-    // unchanged. The role gate strips only tool-role images.
     #[tokio::test]
     async fn user_input_image_bytes_stay_inline_in_conversation_history() {
         let tmp = TempDir::new().unwrap();
@@ -1285,7 +1182,6 @@ mod tests {
         );
     }
 
-    // Every file and folder name under root, relative to it, sorted.
     fn tree_names(root: &Path) -> Vec<PathBuf> {
         fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
             for entry in fs::read_dir(dir).unwrap() {
@@ -1302,13 +1198,6 @@ mod tests {
         out
     }
 
-    // A clear cuts conversation.log in place: the same file (same inode) is
-    // left holding one clear entry from the person who asked, with no
-    // content, and no name at the root or in its folders is added or
-    // removed. The archives, the execution log and a subdirectory's
-    // conversation.log stay byte-equal. The model never sees the clear
-    // entry: the next context, in memory and after a restart, holds only
-    // what came after the clear.
     #[tokio::test]
     async fn clear_cuts_conversation_log_in_place_to_one_clear_entry_from_the_person_and_leaves_archives_and_subdirectories(
     ) {
@@ -1400,8 +1289,6 @@ mod tests {
         );
     }
 
-    // A file that takes the first `budget` bytes of a write and then fails
-    // with ENOSPC, as a full disk does part way through a line.
     struct ShortFile {
         file: fs::File,
         budget: usize,
@@ -1433,10 +1320,6 @@ mod tests {
         }
     }
 
-    // A write that fails part way through a line is cut back: the call
-    // returns an error and conversation.log is byte-equal to before, so no
-    // torn line is left behind and the next append is a whole, parseable
-    // line after the old ones.
     #[tokio::test]
     async fn a_failed_append_cuts_the_file_back_to_its_length_before_the_write() {
         let tmp = TempDir::new().unwrap();
@@ -1475,10 +1358,6 @@ mod tests {
         history.iter().map(|m| content_text(&m.content)).collect()
     }
 
-    // A compact archives the old window first, then starts the new one with
-    // the summary as its only entry: role user, kind compact, from the
-    // person who asked, one text block with the summary prefix, both on disk
-    // and in memory. The archive holds the old window.
     #[tokio::test]
     async fn compact_archives_then_starts_the_window_with_one_compact_entry_from_the_person() {
         let tmp = TempDir::new().unwrap();
@@ -1530,9 +1409,6 @@ mod tests {
         assert_eq!(content_text(&history[0].content), want);
     }
 
-    // A failed compact returns its error. An archive that fails leaves the
-    // old window; a summary that cannot be appended after a good archive
-    // leaves an empty window.
     #[tokio::test]
     async fn a_failed_archive_keeps_the_window_and_a_failed_summary_empties_it() {
         for (step, fail_append, want_err, want_window) in [
@@ -1617,10 +1493,6 @@ mod tests {
         out.stdout
     }
 
-    // An archive is read by running gzip: its entries come back oldest
-    // first. A cut or non-gzip file is a read error carrying gzip's exit
-    // code, never a short list, and an archive over 16 MiB uncompressed is
-    // refused.
     #[tokio::test]
     async fn gunzip_entries_returns_entries_oldest_first_and_errors_on_damage() {
         let gzip = Path::new("/usr/bin/gzip");
@@ -1658,7 +1530,6 @@ mod tests {
             "a file that is not gzip"
         );
 
-        // Exactly 16 MiB + 1 bytes of whole NDJSON lines.
         let cap = ARCHIVE_READ_CAP as usize;
         let overhead = record("user", "").len();
         let mut big = String::with_capacity(cap + 1);
@@ -1677,9 +1548,6 @@ mod tests {
         );
     }
 
-    // The boot-time logrotate config names one absolute path, no glob, with
-    // `rotate N`, `compress` and `copy` and nothing else. It is created mode 0644 and
-    // a reboot overwrites an older file whole.
     #[test]
     fn write_logrotate_conf_writes_one_absolute_path_with_rotate_n() {
         use std::os::unix::fs::PermissionsExt;
@@ -1713,7 +1581,6 @@ mod tests {
         );
     }
 
-    // Every file and folder under root with its bytes (None for a folder).
     fn tree_bytes(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
         tree_names(root)
             .into_iter()
@@ -1725,8 +1592,6 @@ mod tests {
             .collect()
     }
 
-    // conversation.log (one line), archives 1 to 5 with known bytes, and a
-    // subdirectory's log.
     fn seed_archive_root(root: &Path) {
         fs::write(root.join("conversation.log"), record("user", "the window")).unwrap();
         for k in 1..=5 {
@@ -1749,8 +1614,6 @@ mod tests {
         path
     }
 
-    // A stub just written can be briefly busy while another test forks;
-    // retry that only.
     async fn archive_with_retrying_busy(program: &Path, root: &Path, n: u32) -> Result<(), String> {
         let mut result = archive_with(program, root, n).await;
         for _ in 0..5 {
@@ -1765,16 +1628,10 @@ mod tests {
         result
     }
 
-    // `archive_with` runs the program it is given, then confirms the
-    // rotation, then prunes. A rotation that writes a new
-    // conversation.log.1.gz is Ok. It leaves only archives 1..=N and the
-    // subdirectory, and no conversation.log. Exit 0 with no new `.1.gz`, or a
-    // non-zero exit, is an error and leaves conversation.log as it was.
     #[tokio::test]
     async fn archive_runs_logrotate_then_confirms_then_prunes() {
         let programs = TempDir::new().unwrap();
 
-        // (i) rotates, exit 0, N = 2.
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
         seed_archive_root(root);
@@ -1808,7 +1665,6 @@ mod tests {
             "only archives 1..=2 and the subdirectory remain"
         );
 
-        // (ii) exit 0 without rotating.
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
         seed_archive_root(root);
@@ -1820,7 +1676,6 @@ mod tests {
         );
         assert_eq!(tree_bytes(root), seeded, "nothing is deleted or changed");
 
-        // (iii) exit 1 with stderr.
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
         seed_archive_root(root);
@@ -1832,7 +1687,6 @@ mod tests {
         assert!(err.starts_with("logrotate failed (exit 1)"), "got {err:?}");
         assert_eq!(tree_bytes(root), seeded, "nothing is deleted or changed");
 
-        // (iv) exit 0, copies conversation.log to .1 but writes no .1.gz.
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
         let window = record("user", "the window");
@@ -1869,7 +1723,6 @@ mod tests {
             "nothing is deleted"
         );
 
-        // (v) copies conversation.log to .1, then gzip fails (disk full).
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
         seed_archive_root(root);
@@ -1893,8 +1746,6 @@ mod tests {
         );
     }
 
-    // Pruning removes every archive numbered above N up to the 1000 cap and
-    // nothing else; a second prune finds nothing to remove and is Ok.
     #[test]
     fn prune_archives_removes_every_archive_above_n() {
         let tmp = TempDir::new().unwrap();

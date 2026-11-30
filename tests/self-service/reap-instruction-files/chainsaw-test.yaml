@@ -3,7 +3,6 @@ kind: Test
 metadata:
   name: reap-instruction-files
 spec:
-  # Takes the object store down, so it runs alone.
   concurrent: false
   description: >
     Kyverno deletes a tenant namespace whose cleanup time has passed. While the

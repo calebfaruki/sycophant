@@ -1,6 +1,3 @@
-// The tests in this file cover the sub-agent commands and the sub-agent
-// events the TUI shows.
-
 package cmd
 
 import (
@@ -108,8 +105,6 @@ func TestTUIStopCommandStopsTheSubAgent(t *testing.T) {
 	}
 }
 
-// With the path taken out, the started and stopped rows still differ only
-// if each says what happened.
 func TestTUISubAgentEventsShowTheirPathAnswerOrFailureAndStartedReadsUnlikeStopped(t *testing.T) {
 	_, d, s := startedTUI(t, "UserBeforeEventsPuffin")
 	s.push(

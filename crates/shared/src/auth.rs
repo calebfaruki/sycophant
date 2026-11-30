@@ -9,7 +9,6 @@ use tonic::{Request, Status};
 
 #[async_trait]
 pub trait TokenVerifier: Send + Sync {
-    /// Check `token` and return the caller's raw TokenReview username.
     async fn verify_token(&self, token: &str) -> Result<String, Status>;
 }
 
@@ -26,18 +25,11 @@ impl K8sTokenVerifier {
         }
     }
 
-    /// The audience every review this verifier submits is pinned to.
     pub fn audience(&self) -> &str {
         &self.audience
     }
 }
 
-/// Build a TokenReview for `token`, pinned to `audience` when one is given.
-/// A person token rides on an unpinned review: the apiserver's OIDC
-/// authenticator enforces the issuer audience at authentication time.
-///
-/// Pure function — separated from the API call so the spec construction
-/// (token + audiences) is unit-testable without a kube client.
 fn build_token_review(token: &str, audience: Option<&str>) -> TokenReview {
     TokenReview {
         metadata: Default::default(),
@@ -56,10 +48,6 @@ impl TokenVerifier for K8sTokenVerifier {
     }
 }
 
-/// Map an authenticated ServiceAccount username to its agent name.
-///
-/// Pure function — separated from the API call so the SA-name mapping is
-/// unit-testable without a kube client.
 #[allow(clippy::result_large_err)]
 pub fn agent_from_username(username: &str) -> Result<String, Status> {
     let sa_name = serviceaccount_from_username(username)
@@ -85,27 +73,18 @@ pub fn extract_bearer_token<T>(request: &Request<T>) -> Result<&str, Status> {
         .ok_or_else(|| Status::permission_denied("authorization must be Bearer token"))
 }
 
-/// The apiserver's username prefix for a ServiceAccount token:
-/// `system:serviceaccount:<namespace>:<name>`.
 const SERVICEACCOUNT_USERNAME_PREFIX: &str = "system:serviceaccount:";
 
-/// Split a ServiceAccount username `system:serviceaccount:<ns>:<name>` into
-/// `(namespace, name)`. `None` when `username` is not a ServiceAccount.
 pub fn serviceaccount_from_username(username: &str) -> Option<(&str, &str)> {
     username
         .strip_prefix(SERVICEACCOUNT_USERNAME_PREFIX)
         .and_then(|rest| rest.split_once(':'))
 }
 
-/// Every agent object name starts with this prefix. The harness pod's
-/// ServiceAccount is `ag-<agent>`.
 pub const AGENT_PREFIX: &str = "ag-";
 
-/// Suffix on the harness-created tool-job pod's ServiceAccount,
-/// `ag-<agent>-unprivileged`. Both identities map to the same <agent>.
 pub const UNPRIVILEGED_SA_SUFFIX: &str = "-unprivileged";
 
-/// The tool-job pod's ServiceAccount name for `agent`.
 pub fn unprivileged_sa(agent: &str) -> String {
     format!("{AGENT_PREFIX}{agent}{UNPRIVILEGED_SA_SUFFIX}")
 }
@@ -120,45 +99,16 @@ pub fn parse_agent_from_sa(sa_name: &str) -> Option<&str> {
     }
 }
 
-/// Path to the SA token mounted into harness pods and in-cluster
-/// capability jobs. Harness pods mount a custom-audience projected token; the
-/// broad pod VAP component-gates the kube-apiserver audience away. In-cluster
-/// jobs mount a token at the kubelet-default path; the audience differs, the
-/// path doesn't.
 pub const SA_TOKEN_PATH: &str = "/var/run/secrets/kubernetes.io/serviceaccount/token";
 
-/// Audience for the tool-job auth token, mounted into each tool job as the
-/// `tool-job-auth` projected volume (see `crates/harness/src/job.rs`). Each
-/// audience is distinct per consumer, so a token minted for one audience cannot
-/// be replayed against another. Naming convention:
-/// `<sender>.<recipient>.sycophant.md`.
 pub const TOOL_TOOLSET_AUDIENCE: &str = "tool.toolset.sycophant.md";
 
-/// Audience for the relay-controller pod → harness pods. Relay
-/// forwards external client calls to the harness. NetworkPolicy
-/// admits relay-ctrl alone to the harness's port; the harness checks
-/// no token.
 pub const RELAY_HARNESS_AUDIENCE: &str = "relay.harness.sycophant.md";
 
-/// Audience for the harness pod → relay-controller internal
-/// listener (Subscribe, the server-request methods, and the `Deliver*` pushes).
-/// Relay pins this audience on TokenReview for harness-bound
-/// internal methods.
 pub const HARNESS_RELAY_AUDIENCE: &str = "harness.relay.sycophant.md";
 
-/// Audience for the token a parent agent's harness presents when it attaches
-/// to a dispatch's `DispatchLink`.
 pub const HARNESS_DISPATCH_AUDIENCE: &str = "harness.dispatch.sycophant.md";
 
-/// Tonic interceptor that injects an SA token as a `Bearer <token>`
-/// Authorization header on every outgoing request. The token is
-/// re-read from `token_path` on each call so kubelet rotation is
-/// observed.
-///
-/// Parameterized over path so a single process can wield distinct
-/// audience-bound tokens against different verifiers: capability jobs use the
-/// kubelet-default path via `default_path()`; other callers pass the path of
-/// their own audience-bound projected token.
 #[derive(Clone, Debug)]
 pub struct SaTokenInterceptor {
     token_path: std::path::PathBuf,
@@ -171,9 +121,6 @@ impl SaTokenInterceptor {
         }
     }
 
-    /// The kubelet-default mount path. In-cluster capability jobs that mount their
-    /// projected token at `/var/run/secrets/kubernetes.io/serviceaccount`
-    /// construct via this helper.
     pub fn default_path() -> Self {
         Self::new(SA_TOKEN_PATH)
     }
@@ -190,34 +137,14 @@ impl tonic::service::Interceptor for SaTokenInterceptor {
     }
 }
 
-/// On-disk mount path for the harness's relay-audience SA token.
-/// The chart's harness Deployment mounts the `harness-relay-auth`
-/// projected volume here. Used by the harness to dial the gateway's
-/// internal listener (Subscribe + the channel-stream server-request methods).
 pub const HARNESS_RELAY_TOKEN_PATH: &str = "/var/run/secrets/harness/relay/token";
 
-/// On-disk mount path for the harness's dispatch-audience SA token, the
-/// `harness-dispatch-auth` volume. The agent's harness presents it on each
-/// attach to a sub-agent's harness.
 pub const HARNESS_DISPATCH_TOKEN_PATH: &str = "/var/run/secrets/harness/dispatch/token";
 
-/// On-disk mount path for the relay-controller's harness-audience
-/// SA token. The chart's relay-ctrl Deployment mounts a projected
-/// volume here. Used by relay to dial per-agent harness pods
-/// when forwarding HarnessControl calls.
 pub const RELAY_HARNESS_TOKEN_PATH: &str = "/var/run/secrets/relay/harness/token";
 
-/// Audience a channel's SA token is minted for and the relay pins on
-/// TokenReview, per the `<sender>.<recipient>.sycophant.md` convention.
 pub const CHANNEL_RELAY_AUDIENCE: &str = "channel.relay.sycophant.md";
 
-/// Build the SubjectAccessReview checking `subject` for `get` on the named
-/// agent's harness Service in the relay's own namespace. The namespace is
-/// the relay's, never a caller-supplied one, so a request naming an agent
-/// outside the tenant namespace finds a Service the caller cannot reach.
-///
-/// Pure function — separated from the API call so the spec construction is
-/// unit-testable without a kube client.
 pub fn build_subject_access_review(
     subject: &str,
     agent: &str,
@@ -247,13 +174,6 @@ pub fn build_subject_access_review(
     }
 }
 
-/// Submit a TokenReview for `token` and return the raw authenticated username,
-/// without the SA-name→agent mapping.
-///
-/// With `audience` set the review is pinned to it and the apiserver must echo
-/// it back in `status.audiences`, because a non-audience-aware authenticator
-/// could otherwise answer `authenticated=true` for a token minted elsewhere.
-/// With `None` (the person-token path) no audience is pinned.
 pub async fn review_token_username(
     client: &Client,
     token: &str,
@@ -269,12 +189,6 @@ pub async fn review_token_username(
     username_from_review(result, audience)
 }
 
-/// Extract the authenticated username from a completed `TokenReview`. With
-/// `expected_audience` set, the audience echo is required before trusting the
-/// verdict.
-///
-/// Pure function over the review payload — separated from the API call so the
-/// authentication decision logic is unit-testable without a kube client.
 #[allow(clippy::result_large_err)]
 fn username_from_review(
     review: TokenReview,
@@ -287,10 +201,6 @@ fn username_from_review(
         return Err(Status::permission_denied("invalid token"));
     }
 
-    // Defense-in-depth: a non-audience-aware authenticator could return
-    // `authenticated=true` without checking audience. Require the apiserver to
-    // echo back our requested audience in `status.audiences` before trusting
-    // the verdict.
     if let Some(expected) = expected_audience {
         let audience_ok = status
             .audiences
@@ -384,7 +294,6 @@ mod tests {
 
     #[test]
     fn pinned_review_missing_authenticated_field_denies() {
-        // `authenticated: None` defaults to false via `unwrap_or(false)`.
         let review = review_with(
             None,
             Some("system:serviceaccount:ns:ag-alice"),
@@ -394,7 +303,6 @@ mod tests {
         assert_eq!(err.code(), tonic::Code::PermissionDenied);
     }
 
-    /// The full username mapping, not only the prefix-strip helper.
     #[test]
     fn agent_from_username_unprivileged_subject_resolves_agent() {
         let agent =
@@ -446,8 +354,6 @@ mod tests {
 
     #[test]
     fn pinned_review_accepts_audiences_echo_containing_requested() {
-        // Multi-audience echo with the requested audience among others — must
-        // succeed: any listed audience matches, not strict equality.
         let review = review_with(
             Some(true),
             Some("system:serviceaccount:ns:ag-hello-world"),
@@ -471,9 +377,6 @@ mod tests {
 
     #[test]
     fn audience_constants_are_distinct() {
-        // Leak-prevention invariant: every audience pair must be distinct.
-        // If a refactor accidentally aliases two of them, a stolen token of
-        // one consumer would unlock the other.
         let all = [
             TOOL_TOOLSET_AUDIENCE,
             RELAY_HARNESS_AUDIENCE,
@@ -488,8 +391,6 @@ mod tests {
         }
     }
 
-    // --- Person-token reviews and the username they yield ---
-
     #[test]
     fn subject_review_targets_the_service_in_the_relay_namespace() {
         let sar =
@@ -503,7 +404,6 @@ mod tests {
         assert_eq!(ra.resource.as_deref(), Some("services"));
         assert_eq!(ra.name.as_deref(), Some("ag-beta"));
         assert_eq!(ra.namespace.as_deref(), Some("tenant-acme"));
-        // Identity maps as username only: no groups, no uid, no extra.
         assert!(sar.spec.groups.is_none());
         assert!(sar.spec.uid.is_none());
         assert!(sar.spec.extra.is_none());

@@ -13,4 +13,4 @@ results:
     kind: ConfigMap
     result: fail
     resources:
-      - sycophant-system/provision-tenant-8f6fc2b2f4
+      - sycophant-system/provision-tenant-b882bba5a1

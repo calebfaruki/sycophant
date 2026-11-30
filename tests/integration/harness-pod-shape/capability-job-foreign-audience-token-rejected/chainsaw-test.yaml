@@ -49,9 +49,6 @@ spec:
                 name: tool-job-tool-audience
                 namespace: ($tenant_ns)
               spec:
-                # The runtime-class mutate stamps gvisor on capability-job pods;
-                # its presence proves the pod cleared admission, so the audience
-                # pin admitted the legitimate tool.toolset token.
                 runtimeClassName: gvisor
       catch:
         - events:

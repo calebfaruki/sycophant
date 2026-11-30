@@ -1,9 +1,4 @@
 {{- if include "sycophant.selfService" . }}
-# A Dex Password's userID becomes the login's sub, which is the cluster
-# identity. Tying it to the object's name, unique per account, stops a new
-# account from taking an existing one's identity. The writer sets username
-# freely, so the rule never compares against it. The VAP binds once Dex has
-# registered its CRD.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:

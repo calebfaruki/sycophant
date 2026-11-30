@@ -1,10 +1,3 @@
-//! The operator's IdP identity. `setup` installs the bundled Dex as the issuer
-//! the apiserver trusts, with one static password user: the operator. Every
-//! provision, reap and suspend command is written under a short-lived Dex ID
-//! token obtained with that password, so the cluster sees `<issuer>#<sub>`; a
-//! standing cluster credential is refused by the command VAP. The host holds no
-//! key and no token.
-
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -18,16 +11,11 @@ use crate::commands::common::{ok, step, wait_for};
 use crate::interrupt;
 use crate::runner::{run_output, run_silent, run_stdin, run_stdin_bytes};
 
-// k3s runs kube-apiserver in the node netns with no CoreDNS, so Dex is
-// published on a pinned NodePort the apiserver reaches at the node loopback.
-// The host reaches the same address through the k3d port mapping.
 pub(crate) const DEX_NODEPORT: u16 = 30443;
 pub(crate) const ISSUER: &str = "https://127.0.0.1:30443/dex";
-// The apiserver audience, and the Dex client the operator logs in through.
 pub(crate) const AUDIENCE: &str = "sycophant-cluster";
 const DEX_RELEASE: &str = "sycophant-dex";
 const DEX_TLS_SECRET: &str = "sycophant-dex-tls";
-// Existing clusters already hold the Role and RoleBinding under this name.
 const COMMAND_WRITER: &str = "marker-writer";
 pub(crate) const EMAIL_ENV: &str = "SYCO_EMAIL";
 pub(crate) const PASSWORD_ENV: &str = "SYCO_PASSWORD";
@@ -39,15 +27,9 @@ pub(crate) fn ca_cert(dir: &Path) -> PathBuf {
     dir.join("ca.crt")
 }
 fn email_file(dir: &Path) -> PathBuf {
-    dir.join("operator-email")
+    dir.join("sysadmin-email")
 }
 
-/// Generate Dex's self-signed serving cert and render the apiserver
-/// AuthenticationConfiguration from the cluster chart, so the mounted file and
-/// the chart-rendered ConfigMap agree on issuer, audience, CA, and prefix.
-/// Returns the TLS private key, which never touches disk. `values` are the
-/// cluster layer's extra values arguments, so a self-service cluster maps its
-/// admin group.
 pub(crate) fn generate_trust(
     dir: &Path,
     cluster_chart: &Path,
@@ -88,9 +70,7 @@ pub(crate) fn generate_trust(
     let issuer = format!("idp.issuer={ISSUER}");
     let audience = format!("idp.audience={AUDIENCE}");
     let ca_file = format!("idp.certificateAuthority={ca}");
-    // The auth file does not depend on the operator, who is not logged in
-    // yet, so a placeholder satisfies the prefix check.
-    let placeholder = format!("selfService.operator={ISSUER}#operator");
+    let placeholder = format!("selfService.sysadmin={ISSUER}#sysadmin");
     args.extend([
         "--api-versions",
         "policies.kyverno.io/v1/ValidatingPolicy",
@@ -123,7 +103,6 @@ fn auth_config_from_render(rendered: &str) -> Result<String, String> {
         .ok_or_else(|| "apiserver auth config render is empty".to_string())
 }
 
-/// Hand Dex its serving cert and key as a Secret, straight from memory.
 pub(crate) fn upload_tls(dir: &Path, key: &str) -> Result<(), String> {
     let crt = fs::read(ca_cert(dir)).map_err(|e| format!("failed to read CA cert: {e}"))?;
     let secret = serde_json::json!({
@@ -148,9 +127,6 @@ pub(crate) fn dex_tls_present() -> bool {
     )
 }
 
-/// Install the bundled Dex on the pinned NodePort with one static password
-/// user. The bcrypt hash travels to helm on stdin and lands only in the
-/// cluster; the password never leaves this process.
 pub(crate) fn install_dex(dex_chart: &Path, email: &str, password: &str) -> Result<(), String> {
     step("Installing Dex");
     let chart = dex_chart.to_string_lossy().into_owned();
@@ -207,7 +183,7 @@ fn dex_values(email: &str, hash: &str, user_id: &str) -> serde_json::Value {
                 "staticPasswords": [{
                     "email": email,
                     "hash": hash,
-                    "username": "operator",
+                    "username": "sysadmin",
                     "userID": user_id,
                 }],
             },
@@ -235,8 +211,6 @@ fn user_id() -> Result<String, String> {
     ))
 }
 
-/// `env` when set, else one line read from the terminal, without echo when
-/// `hidden`.
 pub(crate) fn prompt(label: &str, env: &str, hidden: bool) -> Result<String, String> {
     if let Ok(v) = std::env::var(env) {
         if !v.is_empty() {
@@ -264,11 +238,9 @@ pub(crate) fn prompt(label: &str, env: &str, hidden: bool) -> Result<String, Str
 }
 
 pub(crate) fn save_email(dir: &Path, email: &str) -> Result<(), String> {
-    fs::write(email_file(dir), email).map_err(|e| format!("failed to save operator email: {e}"))
+    fs::write(email_file(dir), email).map_err(|e| format!("failed to save sysadmin email: {e}"))
 }
 
-/// The existing operator's email and password: from SYCO_EMAIL, the saved
-/// email, or a prompt; and from SYCO_PASSWORD or a prompt.
 pub(crate) fn credentials(dir: &Path) -> Result<(String, String), String> {
     let email = match (
         std::env::var(EMAIL_ENV),
@@ -276,7 +248,7 @@ pub(crate) fn credentials(dir: &Path) -> Result<(String, String), String> {
     ) {
         (Ok(e), _) if !e.is_empty() => e,
         (_, Ok(e)) if !e.trim().is_empty() => e.trim().to_string(),
-        _ => prompt("Operator email", EMAIL_ENV, false)?,
+        _ => prompt("Sysadmin email", EMAIL_ENV, false)?,
     };
     let password = prompt(&format!("Password for {email}"), PASSWORD_ENV, true)?;
     Ok((email, password))
@@ -286,9 +258,7 @@ pub(crate) fn command_writer_bound(ns: &str) -> bool {
     run_silent("kubectl", &["get", "rolebinding", COMMAND_WRITER, "-n", ns])
 }
 
-/// The operator's login for one command. The password lives only in this
-/// process; each `kubeconfig` call trades it for a fresh ID token.
-pub(crate) struct Operator {
+pub(crate) struct Sysadmin {
     issuer: String,
     client: String,
     ca: TempFile,
@@ -296,9 +266,7 @@ pub(crate) struct Operator {
     password: String,
 }
 
-impl Operator {
-    /// Prompt for the password and log in against the issuer the installed
-    /// cluster release trusts.
+impl Sysadmin {
     pub(crate) fn login(dir: &Path) -> Result<Self, String> {
         let (email, password) = credentials(dir)?;
         let out = run_output(
@@ -322,7 +290,7 @@ impl Operator {
                 .map(str::to_string)
                 .ok_or_else(|| format!("cluster release carries no idp.{k}"))
         };
-        Ok(Operator {
+        Ok(Sysadmin {
             issuer: field("issuer")?,
             client: field("audience")?,
             ca: TempFile::new("ca.crt", &field("certificateAuthority")?)?,
@@ -331,13 +299,11 @@ impl Operator {
         })
     }
 
-    /// Log in against the issuer `setup` hands the cluster layer, before that
-    /// release exists.
     pub(crate) fn for_setup(dir: &Path, email: String, password: String) -> Result<Self, String> {
         let path = ca_cert(dir);
         let ca = fs::read_to_string(&path)
             .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-        Ok(Operator {
+        Ok(Sysadmin {
             issuer: ISSUER.to_string(),
             client: AUDIENCE.to_string(),
             ca: TempFile::new("ca.crt", &ca)?,
@@ -377,9 +343,7 @@ impl Operator {
             .ok_or_else(|| format!("Dex returned no id_token: {body}"))
     }
 
-    /// A kubeconfig presenting a fresh ID token, with the identity the
-    /// apiserver maps it to.
-    pub(crate) fn kubeconfig(&self) -> Result<OperatorKube, String> {
+    pub(crate) fn kubeconfig(&self) -> Result<SysadminKube, String> {
         let token = self.id_token()?;
         let server = run_output(
             "kubectl",
@@ -405,21 +369,19 @@ impl Operator {
         if ca.is_empty() {
             return Err("could not read the apiserver CA from the current kubeconfig".into());
         }
-        // No client cert: kubectl prefers a cert over a token, which would skip OIDC.
         let config = serde_json::json!({
             "apiVersion": "v1",
             "kind": "Config",
             "clusters": [{ "name": "sycophant", "cluster": { "server": server, "certificate-authority-data": ca } }],
-            "users": [{ "name": "operator", "user": { "token": token } }],
-            "contexts": [{ "name": "operator", "context": { "cluster": "sycophant", "user": "operator" } }],
-            "current-context": "operator",
+            "users": [{ "name": "sysadmin", "user": { "token": token } }],
+            "contexts": [{ "name": "sysadmin", "context": { "cluster": "sycophant", "user": "sysadmin" } }],
+            "current-context": "sysadmin",
         });
         let file = TempFile::new("kubeconfig", &config.to_string())?;
         let kc = file.path();
         let prefix = format!("{}#", self.issuer);
         let mut identity = String::new();
-        // The apiserver's OIDC authenticator initializes lazily on first token use.
-        wait_for("operator token authenticated", 60, || {
+        wait_for("sysadmin token authenticated", 60, || {
             identity = run_output(
                 "kubectl",
                 &[
@@ -434,12 +396,10 @@ impl Operator {
             .unwrap_or_default();
             identity.starts_with(&prefix)
         })?;
-        Ok(OperatorKube { file, identity })
+        Ok(SysadminKube { file, identity })
     }
 }
 
-/// A 0600 temp file under a random name, created exclusively and removed on
-/// drop or interrupt.
 pub(crate) struct TempFile(PathBuf);
 
 impl TempFile {
@@ -454,7 +414,6 @@ impl TempFile {
         {
             Ok(file) => file,
             Err(e) => {
-                // Never ours, so never removed.
                 interrupt::forget(&path);
                 return Err(format!("failed to create {}: {e}", path.display()));
             }
@@ -477,18 +436,17 @@ impl Drop for TempFile {
     }
 }
 
-pub(crate) struct OperatorKube {
+pub(crate) struct SysadminKube {
     file: TempFile,
     pub identity: String,
 }
 
-impl OperatorKube {
+impl SysadminKube {
     pub(crate) fn path(&self) -> String {
         self.file.path()
     }
 }
 
-/// Let `identity` write commands in `ns`.
 pub(crate) fn grant_command_writer(ns: &str, verbs: &str, identity: &str) -> Result<(), String> {
     let role = run_output(
         "kubectl",
@@ -534,7 +492,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("syco-test-{}", random_hex().unwrap()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(ca_cert(&dir), "CA PEM").unwrap();
-        let op = Operator::for_setup(&dir, "e".into(), "p".into()).unwrap();
+        let op = Sysadmin::for_setup(&dir, "e".into(), "p".into()).unwrap();
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(op.issuer, ISSUER);
         assert_eq!(op.client, AUDIENCE);

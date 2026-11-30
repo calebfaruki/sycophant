@@ -52,8 +52,6 @@ spec:
                   sycophant.md/type: agent-sa
                   sycophant.md/agent: sub
                   sycophant.md/parent: probe
-        # The gate reads the harness image from this Deployment. Zero replicas,
-        # so it runs nothing.
         - apply:
             template: true
             resource:

@@ -1,7 +1,4 @@
 {{- if include "sycophant.selfService" . }}
-# Every issuer login may create ConfigMaps in sycophant-system and nothing else.
-# Admission narrows this to labelled tenant commands. No update or delete, so a
-# tenant admin cannot replace or remove another tenant's command.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

@@ -5,9 +5,8 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 
 use crate::cli::Values;
-use crate::commands::operator::TempFile;
+use crate::commands::sysadmin::TempFile;
 
-/// `rel` is the `/`-separated path under the folder.
 enum Entry {
     Dir { rel: String },
     File { rel: String, path: PathBuf },
@@ -27,15 +26,12 @@ pub(crate) fn pack(values: &Values) -> Result<TempFile, String> {
     };
     let entries = walk(&folder(Path::new(file))?)?;
     let archive = STANDARD.encode(gzip(&tar(&entries)?));
-    // The archive rides a values file, not argv, which it can outgrow.
     TempFile::new(
         "yaml",
         &format!("instructions:\n  archive: \"{archive}\"\n"),
     )
 }
 
-/// The folder the values file names. A relative path resolves against the
-/// values file's directory.
 fn folder(file: &Path) -> Result<PathBuf, String> {
     let text =
         fs::read_to_string(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
@@ -48,8 +44,6 @@ fn folder(file: &Path) -> Result<PathBuf, String> {
     Ok(file.parent().unwrap_or(Path::new("")).join(dir))
 }
 
-/// Every directory and regular file under `root`, sorted by relative path.
-/// Entries are read with lstat, so a link is refused, never followed.
 fn walk(root: &Path) -> Result<Vec<Entry>, String> {
     let meta = fs::metadata(root).map_err(|e| format!("instructions {}: {e}", root.display()))?;
     if !meta.is_dir() {
@@ -90,8 +84,6 @@ fn walk_dir(dir: &Path, prefix: &str, out: &mut Vec<Entry>) -> Result<(), String
 
 const BLOCK: usize = 512;
 
-/// A ustar archive of `entries`: directories 0755, files 0644, owned by 0:0
-/// at mtime 0, so the same folder always packs to the same bytes.
 fn tar(entries: &[Entry]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     for e in entries {
@@ -110,8 +102,6 @@ fn tar(entries: &[Entry]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// One ustar header block. A path over 100 bytes is split at a `/` into the
-/// 155-byte prefix field and the 100-byte name field.
 fn header(path: &str, mode: u32, size: usize, kind: u8) -> Result<[u8; BLOCK], String> {
     let (prefix, name) = if path.len() <= 100 {
         ("", path)
@@ -140,15 +130,12 @@ fn header(path: &str, mode: u32, size: usize, kind: u8) -> Result<[u8; BLOCK], S
     Ok(h)
 }
 
-/// `data` as a gzip member of stored (uncompressed) deflate blocks: valid for
-/// any gunzip, with no compression dependency.
 fn gzip(data: &[u8]) -> Vec<u8> {
     const MAX: usize = 0xffff;
     let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
     let mut chunks = data.chunks(MAX).peekable();
     while let Some(chunk) = chunks.next() {
         let last = chunks.peek().is_none();
-        // A chunk is at most MAX bytes, so its length fits the u16 field.
         let len = chunk.len() as u16;
         out.push(u8::from(last));
         out.extend(len.to_le_bytes());
@@ -156,7 +143,6 @@ fn gzip(data: &[u8]) -> Vec<u8> {
         out.extend(chunk);
     }
     out.extend(crc32(data).to_le_bytes());
-    // ISIZE is the input length modulo 2^32.
     out.extend((data.len() as u32).to_le_bytes());
     out
 }

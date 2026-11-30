@@ -1,8 +1,6 @@
 use crate::commands::setup;
 use crate::runner::{run_output, run_passthrough};
 
-/// `sycoadm destroy` — delete the sycophant k3d cluster, including every tenant and
-/// all data. Irreversible. Inverse of `sycoadm setup`.
 pub(crate) fn run() -> Result<(), String> {
     let list = run_output("k3d", &["cluster", "list", "-o", "json"]);
     if !plan(list)? {
@@ -19,12 +17,9 @@ pub(crate) fn run() -> Result<(), String> {
     run_passthrough("k3d", &["cluster", "delete", setup::CLUSTER])
 }
 
-/// Decide from `k3d cluster list -o json` whether the sycophant cluster exists
-/// (true = delete). A failed or unparseable list is an error, never "absent".
 fn plan(list: Result<String, String>) -> Result<bool, String> {
     let text = list.map_err(|e| format!("cannot list k3d clusters (is Docker running?): {e}"))?;
     match serde_json::from_str::<serde_json::Value>(&text) {
-        // Go encodes an empty slice as null: no clusters.
         Ok(serde_json::Value::Null) => Ok(false),
         Ok(serde_json::Value::Array(clusters)) => Ok(clusters
             .iter()
@@ -53,7 +48,6 @@ mod tests {
 
     #[test]
     fn plan_refuses_unexpected_list_output() {
-        // run_output returns Ok(stdout) on any exit 0, so garbage reaches plan.
         for out in ["not json", "", "{}", "1"] {
             assert!(plan(Ok(out.into())).is_err(), "{out:?}");
         }

@@ -1,9 +1,3 @@
-//! `sycoadm setup` image build: cross-compile the workspace to musl, package each
-//! image, load the controller images into the k3d node, and push the toolset
-//! images to the local registry. Runs only when `setup` is invoked from a repo
-//! checkout (the pre-published-image path); otherwise setup expects the images
-//! to already exist.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,16 +8,10 @@ use crate::runner::{run_passthrough, run_passthrough_in};
 
 const REGISTRY_PUSH: &str = "localhost:5555";
 
-/// The one toolset base image. Built first: the stdlib `toolset` image builds
-/// FROM it.
 const TOOLSET_BASE_TAG: &str = "toolset-base:local";
 
-// Controller binaries packaged from build/Dockerfile (BINARY build-arg → <name>:local).
-// inference-runtime is here too: the per-call inference image is a scratch binary
-// built through the generic build/Dockerfile, not a FROM-base toolset path.
 const CONTROLLER_BINS: [&str; 2] = ["relay-controller", "inference-runtime"];
 
-// Images loaded straight into the k3d node.
 const IMPORT_IMAGES: [&str; 6] = [
     "inference-runtime:local",
     "sycophant-harness:local",
@@ -33,10 +21,8 @@ const IMPORT_IMAGES: [&str; 6] = [
     "sycophant-caddy:local",
 ];
 
-// Toolset images (built from the toolset-runtime binary) served via the registry.
 const TOOLSET_IMAGES: [&str; 2] = ["toolset", "toolset-hello-world"];
 
-/// Build context dir for a toolset image, relative to the repo root.
 fn toolset_context(image: &str) -> &'static str {
     match image {
         "toolset" => "images/toolset",
@@ -69,7 +55,6 @@ pub(crate) fn build_and_load(repo: &Path, arch: &BuildArch) -> Result<(), String
         ],
     )?;
 
-    // The toolset base image first: the toolset images below build on it.
     let archarg = format!("TARGETARCH={darch}");
     let staged = stage(
         repo,
@@ -91,7 +76,6 @@ pub(crate) fn build_and_load(repo: &Path, arch: &BuildArch) -> Result<(), String
     )?;
     let _ = fs::remove_file(&staged);
 
-    // Controllers: stage the musl binary into the build context, package, clean up.
     for bin in CONTROLLER_BINS {
         let staged = stage(repo, triple, bin, &format!("{bin}-linux-musl-{darch}"))?;
         let binarg = format!("BINARY={bin}");
@@ -113,7 +97,6 @@ pub(crate) fn build_and_load(repo: &Path, arch: &BuildArch) -> Result<(), String
         let _ = fs::remove_file(&staged);
     }
 
-    // harness packages to sycophant-harness:local (name differs from binary).
     let staged = stage(
         repo,
         triple,
@@ -134,10 +117,6 @@ pub(crate) fn build_and_load(repo: &Path, arch: &BuildArch) -> Result<(), String
     )?;
     let _ = fs::remove_file(&staged);
 
-    // Tool toolsets: the stdlib `toolset` adds its tools on top of the base
-    // image; `toolset-hello-world` builds FROM `toolset:local`, so the order of
-    // TOOLSET_IMAGES matters. Each carries its tools.yaml, as one-line JSON, in
-    // the md.sycophant.tools label.
     for img in TOOLSET_IMAGES {
         let ctx = toolset_context(img);
         let basearg = format!("BASE_IMAGE={TOOLSET_BASE_TAG}");
@@ -160,7 +139,6 @@ pub(crate) fn build_and_load(repo: &Path, arch: &BuildArch) -> Result<(), String
         )?;
     }
 
-    // kubectl helper image (no staged binary; built from its own context).
     docker_build(
         repo,
         &[
@@ -183,7 +161,6 @@ pub(crate) fn build_and_load(repo: &Path, arch: &BuildArch) -> Result<(), String
         ],
     )?;
 
-    // The provision command installer bakes the component charts, so its context is the repo root.
     docker_build(
         repo,
         &[
@@ -201,8 +178,6 @@ pub(crate) fn build_and_load(repo: &Path, arch: &BuildArch) -> Result<(), String
     for img in IMPORT_IMAGES {
         run_passthrough("k3d", &["image", "import", img, "--cluster", CLUSTER])?;
     }
-    // Tool toolset images go through the local registry so the cluster can pull
-    // them when a tool Job runs.
     for img in TOOLSET_IMAGES {
         let local = format!("{img}:local");
         let remote = format!("{REGISTRY_PUSH}/{img}:latest");
@@ -213,9 +188,6 @@ pub(crate) fn build_and_load(repo: &Path, arch: &BuildArch) -> Result<(), String
     Ok(())
 }
 
-/// A toolset context's `tools.yaml` as one-line JSON for the image label.
-/// Every value must be a quoted string. serde_yaml would coerce a plain
-/// `true` or `5` into a `String`, so values are checked as YAML values.
 fn tools_label(ctx: &Path) -> Result<String, String> {
     let path = ctx.join("tools.yaml");
     let raw = fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
@@ -231,8 +203,6 @@ fn tools_label(ctx: &Path) -> Result<String, String> {
     serde_json::to_string(&flat).map_err(|e| e.to_string())
 }
 
-/// Copy `target/<triple>/release/<src_bin>` to `<repo>/<dst_rel>` (the build
-/// context), returning the staged path so the caller can remove it.
 fn stage(repo: &Path, triple: &str, src_bin: &str, dst_rel: &str) -> Result<PathBuf, String> {
     let src = repo
         .join("target")

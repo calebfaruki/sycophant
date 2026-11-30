@@ -1,6 +1,3 @@
-// The tests in this file cover how the TUI draws who sent each message,
-// and the reset a clear or compact from another device brings.
-
 package cmd
 
 import (
@@ -13,8 +10,6 @@ import (
 	commonpb "github.com/sycophant-md/sycophant/cmd/syco/internal/proto/sycophant/common/v1"
 )
 
-// drawnAs is the block of rows that draws text, from the blank row above it
-// to the blank row below, with text itself taken out.
 func drawnAs(lines []string, text string) string {
 	at := rowIndex(lines, text)
 	if at < 0 {
@@ -34,8 +29,6 @@ func drawnAs(lines []string, text string) string {
 	return strings.Join(rows, "\n")
 }
 
-// The four texts are one length, so their blocks differ only in how each
-// sender is drawn.
 func TestTUIHistoryDrawsAPersonASubAgentAParentAgentAndSycophantEachDifferently(t *testing.T) {
 	f, _ := newClientEnv(t)
 	messages := []struct {
@@ -118,8 +111,6 @@ func TestTUILiveReplyShowsTheMainAgentsNameAboveItOnAPinkBarWhileStreaming(t *te
 	}
 }
 
-// The relay's history after the clear or compact holds only its entry, which
-// is drawn as nothing.
 func TestTUIClearOrCompactFromAnotherDeviceResetsTheScreenAndHidesTheCompactSummary(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

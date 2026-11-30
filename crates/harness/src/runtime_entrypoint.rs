@@ -1,17 +1,3 @@
-//! Message loop: one turn per queued message.
-//!
-//! A feeder drains the relay `Subscribe` stream into the harness's queue as
-//! messages arrive. The turn loop takes the oldest queued message and:
-//! 1. Reads the primary agent (`AGENTS.md`) fresh from this agent's
-//!    mounted instructions volume. An instructions edit takes effect on the next turn with
-//!    no pod restart.
-//! 2. Appends the message to the conversation log, then builds a
-//!    `TurnRequest` with the AGENTS.md body plus the instruction-tree map as
-//!    `system`, the full window, and the full tool set. Anthropic treats each
-//!    request as stateless, so tools must be sent on every turn —
-//!    `agent::llm_loop` propagates them through tool-result continuations.
-//! 3. Hands to `agent::llm_loop`.
-
 use std::sync::Arc;
 
 use proto_common::{text_block, ContentBlock, Message, ToolDefinition, TurnState, TurnStateEvent};
@@ -28,9 +14,6 @@ use crate::runtime_tools::LIST_CAP;
 use crate::tool_router::ToolRouter;
 use crate::turn::StreamSink;
 
-/// Read the primary agent (`AGENTS.md`) for this turn. A missing or
-/// unreadable file yields an empty system prompt rather than dropping the
-/// inbound message: the turn still runs, just without an agent.
 fn resolve_primary_agent(instructions: &Instructions, agent: &str) -> String {
     match instructions.read(agent, "AGENTS.md") {
         Ok(p) => p,
@@ -41,10 +24,6 @@ fn resolve_primary_agent(instructions: &Instructions, agent: &str) -> String {
     }
 }
 
-/// Compose the model-facing primary system prompt: the AGENTS.md entry body
-/// followed by a flat, capped map of the agent instruction tree's paths.
-/// The map lets the primary turn see (and `ReadInstructions`) nested files it
-/// would otherwise not know exist. An empty tree renders the body alone.
 fn render_primary_prompt(agents_body: &str, paths: &[String]) -> String {
     if paths.is_empty() {
         return agents_body.to_string();
@@ -55,9 +34,6 @@ fn render_primary_prompt(agents_body: &str, paths: &[String]) -> String {
     prompt
 }
 
-/// The per-turn inputs the primary turn sends: the system prompt (AGENTS.md
-/// body with its frontmatter stripped, plus the tree map) and every
-/// advertised tool. Nothing is read from the frontmatter.
 fn turn_inputs(
     primary_agent_text: &str,
     tree: &[String],
@@ -82,20 +58,13 @@ pub(crate) async fn message_loop(
     message_source: &mut dyn MessageSource,
 ) -> Result<(), String> {
     let feeder = feed_queue(message_source, agent_state.queue());
-    // Take the oldest queued message, run one turn for it, and only then take
-    // the next. The message is popped only after the turn slot is taken, so
-    // while a clear or compact runs it stays queued and its sender can still
-    // take it back.
     let turns = async {
         loop {
             agent_state.queue().wait_ready().await;
             let _slot = agent_state.acquire_turn_slot().await;
             let Some(item) = agent_state.queue().pop().await else {
-                // A take-back emptied the queue while the slot was awaited.
                 continue;
             };
-            // Per-turn cancellation token, fired by a client CancelTurn from the
-            // moment the message is taken.
             let cancel = agent_state.register_turn();
 
             let primary_agent_text = resolve_primary_agent(instructions, agent);
@@ -151,10 +120,6 @@ pub(crate) async fn message_loop(
                 tools: tool_defs,
                 messages: history,
             };
-            // Stream activity frames to the client only when there is a reply
-            // channel stream (mirrors deliver_turn_outcome's early return). The sink
-            // borrows `relay` for the loop's duration; scope it so the
-            // borrow ends before the terminal delivery below reborrows it.
             let result = {
                 let mut null_sink = crate::turn::NullSink;
                 let mut gateway_sink;
@@ -194,9 +159,6 @@ pub(crate) async fn message_loop(
     }
 }
 
-/// Drain the relay `Subscribe` stream into the harness's queue for as long as
-/// the harness runs, so a message that arrives mid-turn is held where a
-/// take-back can reach it. Returns only on a source failure.
 async fn feed_queue(source: &mut dyn MessageSource, queue: &MessageQueue) -> Result<(), String> {
     loop {
         let inbound = source.next_message().await?;
@@ -204,10 +166,6 @@ async fn feed_queue(source: &mut dyn MessageSource, queue: &MessageQueue) -> Res
     }
 }
 
-/// Map an `llm_loop` outcome to the client-facing frame: the assistant reply
-/// blocks (present on success / truncated-but-partial) and the terminal
-/// turn-state (IDLE on a delivered reply, CANCELLED on a cancel, FAILED
-/// otherwise).
 fn turn_outcome_frame(
     message_id: &str,
     result: &Result<String, LoopError>,
@@ -221,8 +179,6 @@ fn turn_outcome_frame(
                 ..Default::default()
             },
         ),
-        // Client-initiated local stop: terminal but not an error — no reply,
-        // no failure reason, so the client re-enables input without a banner.
         Err(LoopError::Cancelled) => (
             None,
             TurnStateEvent {
@@ -254,8 +210,6 @@ fn loop_error_reason(e: &LoopError) -> String {
     }
 }
 
-/// Build the harness-emitted turn-start frame. Its WORKING is the agent's turn
-/// state for the rest of the turn.
 fn turn_start_frame(message_id: &str) -> TurnStateEvent {
     TurnStateEvent {
         state: TurnState::Working as i32,
@@ -264,11 +218,6 @@ fn turn_start_frame(message_id: &str) -> TurnStateEvent {
     }
 }
 
-/// Push one turn's outcome to the client via the gateway. The terminal
-/// turn-state frame carries the turn's `message_id`; the relay records it as
-/// the agent's turn state. No-op when the turn had no reply channel stream;
-/// delivery failure is logged, not fatal (the durable log already holds the
-/// reply).
 async fn deliver_turn_outcome(
     relay: &mut impl RelayRpc,
     reply_channel_stream: Option<&str>,
@@ -280,7 +229,6 @@ async fn deliver_turn_outcome(
         return;
     }
     let (reply, turn_state) = turn_outcome_frame(message_id, result);
-    // Deliver reply first (if any), then turn-state — preserving ordering.
     if let Some(content) = reply {
         tracing::info!(message_id = %message_id, "delivering reply to relay");
         if let Err(e) = relay
@@ -300,10 +248,6 @@ async fn deliver_turn_outcome(
     }
 }
 
-/// Map an `llm_loop` result to a decision the message loop can act on. `Ok`
-/// means wait for the next message. Only `LoopError::Inference` returns `Err`,
-/// and the production `InferenceDispatch` never produces it: a failed open
-/// arrives as a `TurnError` and ends the turn as `StreamEnded`.
 fn handle_llm_loop_result(result: Result<String, LoopError>) -> Result<(), String> {
     match result {
         Ok(_) => Ok(()),
@@ -325,13 +269,10 @@ fn handle_llm_loop_result(result: Result<String, LoopError>) -> Result<(), Strin
             );
             Ok(())
         }
-        // The stream ended mid-turn (idle timeout, EOF, a TurnError): the
-        // client already has FAILED; await the next message.
         Err(LoopError::StreamEnded(e)) => {
             tracing::warn!(error = %e, "turn ended without completion, awaiting next user message");
             Ok(())
         }
-        // A client cancel is a clean per-turn stop, not an infra failure.
         Err(LoopError::Cancelled) => {
             tracing::info!("turn cancelled by client, awaiting next user message");
             Ok(())
@@ -353,9 +294,6 @@ mod tests {
         assert_eq!(resolve_primary_agent(&test_instructions(), TEST_AG), "");
     }
 
-    // The primary turn injects a flat, capped path map from
-    // `instructions.list_tree(agent, cap)` into the primary system prompt, keeping
-    // AGENTS.md as the required entry prompt.
     #[test]
     fn primary_prompt_injects_flat_instructions_path_map_and_keeps_agents_md() {
         let tmp = tempfile::tempdir().unwrap();
@@ -429,12 +367,6 @@ mod tests {
 
     #[test]
     fn turn_outcome_only_delivers_a_reply_for_ok_and_max_tokens() {
-        // Ok and MaxTokens deliver a reply and land IDLE. The MaxTokens guard is
-        // the only branch that splits IDLE from FAILED inside the error space.
-        // Every other error — Inference, every non-MaxTokens Halt, and
-        // StreamEnded — must land FAILED with no reply, a reason, gRPC status
-        // code 13 (INTERNAL) and the turn's message_id (so a client waiting
-        // on its own message finds the failure).
         let idle: [Result<String, LoopError>; 2] = [
             Ok("hi".into()),
             Err(LoopError::Halt(LoopHalt::MaxTokens("partial".into()))),
@@ -485,9 +417,6 @@ mod tests {
         assert!(reply.is_none());
     }
 
-    // A one-shot client waits for the terminal state carrying its own
-    // message_id, since another person's turn may end first. A terminal frame
-    // without the turn's message_id leaves that client waiting forever.
     #[tokio::test]
     async fn deliver_turn_outcome_carries_the_turns_message_id_on_the_terminal_turn_state() {
         let mut relay = WatchedRelay::default();
@@ -508,8 +437,6 @@ mod tests {
         );
     }
 
-    /// A model whose every turn records the user texts it was sent, then holds
-    /// until the test releases one permit, then ends the turn.
     struct GatedTurns {
         started: Arc<std::sync::Mutex<Vec<Vec<String>>>>,
         gate: Arc<tokio::sync::Semaphore>,
@@ -552,8 +479,6 @@ mod tests {
         }
     }
 
-    /// The relay's Subscribe stream: hands out what the test sends, counting
-    /// each message taken off it, and waits forever once drained.
     struct ChannelSource {
         rx: tokio::sync::mpsc::UnboundedReceiver<crate::message_source::InboundMessage>,
         pulled: Arc<std::sync::atomic::AtomicUsize>,
@@ -573,7 +498,6 @@ mod tests {
         }
     }
 
-    /// A relay Subscribe stream the test feeds through the returned sender.
     fn channel_source() -> (
         tokio::sync::mpsc::UnboundedSender<crate::message_source::InboundMessage>,
         ChannelSource,
@@ -586,7 +510,6 @@ mod tests {
         (tx, source)
     }
 
-    /// Run the message loop over `agent_state` with an empty instructions volume.
     async fn run_message_loop(
         inference: &mut GatedTurns,
         relay: &mut WatchedRelay,
@@ -618,10 +541,6 @@ mod tests {
         }
     }
 
-    /// A relay whose clones share one record of every turn-state frame the
-    /// harness hands it. With `cancel_at_start` set, a turn-start frame
-    /// (WORKING) fires a CancelTurn on that agent state, as the CancelTurn
-    /// handler does, and records its answer.
     #[derive(Clone, Default)]
     struct WatchedRelay {
         turn_states: Arc<std::sync::Mutex<Vec<TurnStateEvent>>>,
@@ -630,7 +549,6 @@ mod tests {
     }
 
     impl WatchedRelay {
-        /// The terminal frames of turns.
         fn terminals(&self) -> Vec<TurnStateEvent> {
             self.turn_states
                 .lock()
@@ -690,10 +608,6 @@ mod tests {
         }
     }
 
-    // A message that arrives while idle starts a turn at once. Messages that
-    // arrive while that turn runs are taken off the relay stream into the
-    // harness's queue and start no turn until it ends; then each starts one
-    // turn of its own, oldest first, so each turn adds exactly one message.
     #[tokio::test]
     async fn idle_message_starts_at_once_and_mid_turn_messages_queue_for_one_turn_each_oldest_first(
     ) {
@@ -769,8 +683,6 @@ mod tests {
         }
     }
 
-    // While a clear or compact holds the turn slot, a message that arrives
-    // stays queued: its sender can still take it back, and it never runs.
     #[tokio::test]
     async fn a_message_waiting_behind_a_clear_or_compact_can_still_be_taken_back() {
         use std::sync::atomic::Ordering;
@@ -860,8 +772,6 @@ mod tests {
         }
     }
 
-    // Cancelling a turn leaves the queue as it was. The message queued behind
-    // the cancelled turn starts the next turn and runs as its own turn.
     #[tokio::test]
     async fn a_message_queued_behind_a_cancelled_turn_starts_the_next_turn() {
         use std::sync::atomic::Ordering;

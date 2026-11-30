@@ -1,65 +1,37 @@
-//! Model resolution for the harness.
-//!
-//! The harness owns model selection. It resolves the value an agent
-//! definition's `model:` names to a `ModelConfig`, then dials the model
-//! itself. A local model is a warm in-cluster Service the harness dials
-//! directly; a remote model is reached through a per-call inference-runtime job
-//! the harness creates. An absent name is refused, never defaulted.
-//!
-//! Each model is one `inf-<key>` ConfigMap labelled `sycophant.md/type:
-//! model`, its data the operator's flat provision command fields. The harness
-//! watches the label set and rebuilds the table on every change, so a model
-//! added, changed or removed takes effect on the next turn without a restart.
-
 use std::collections::HashMap;
 
 use k8s_openapi::api::core::v1::ConfigMap;
 
-/// The one port every local model's `inf-<key>` Service serves on.
 pub(crate) const LOCAL_INFERENCE_PORT: u16 = 8080;
 
-/// One model the harness can dial, keyed in `ModelTable` by the value an
-/// agent definition's `model:` names. `format` is the provider wire format and
-/// `model` the provider-side model id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ModelConfig {
-    /// A warm in-cluster model served by the `inf-<key>` ClusterIP
-    /// Service on [`LOCAL_INFERENCE_PORT`]. The harness dials the Service
-    /// directly; no per-call job is created.
-    Local { format: String, model: String },
-    /// A provider reached through a per-call inference-runtime job the harness
-    /// creates. The job holds the provider credential and the external egress;
-    /// the harness dials the job.
+    Local {
+        format: String,
+        model: String,
+    },
     Remote {
         format: String,
         model: String,
         base_url: String,
-        /// The inference-runtime job image the harness stamps into the Job.
         image: String,
-        /// Name of the Kubernetes Secret carrying the provider credential.
-        /// Mounted by reference into the job; the value is never read here.
-        /// Absent when the destination needs no credential.
         secret: Option<String>,
     },
 }
 
 impl ModelConfig {
-    /// The provider wire format, common to both targets.
     pub(crate) fn format(&self) -> &str {
         match self {
             ModelConfig::Local { format, .. } | ModelConfig::Remote { format, .. } => format,
         }
     }
 
-    /// The provider-side model id, common to both targets.
     pub(crate) fn model(&self) -> &str {
         match self {
             ModelConfig::Local { model, .. } | ModelConfig::Remote { model, .. } => model,
         }
     }
 
-    /// Build one model from a ConfigMap's flat data. A `server.image` key makes
-    /// it local, which carries no `baseUrl`.
     fn from_data(data: &std::collections::BTreeMap<String, String>) -> Result<Self, String> {
         let field = |k: &str| {
             data.get(k)
@@ -82,16 +54,12 @@ impl ModelConfig {
     }
 }
 
-/// The live model table, keyed by the `app.kubernetes.io/name` label of each
-/// model ConfigMap. An absent key is refused, never defaulted.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ModelTable {
     models: HashMap<String, ModelConfig>,
 }
 
 impl ModelTable {
-    /// Merge every model ConfigMap into one table. A ConfigMap that fails to
-    /// parse is skipped and named in the returned errors.
     pub(crate) fn merge_configmaps<'a, I>(cms: I) -> (Self, Vec<String>)
     where
         I: IntoIterator<Item = &'a ConfigMap>,
@@ -101,8 +69,6 @@ impl ModelTable {
         (Self { models }, errors)
     }
 
-    /// The model the agent-definition value names. Absent is refused, never
-    /// defaulted: there is no fallback model.
     pub(crate) fn get(&self, name: &str) -> Option<&ModelConfig> {
         self.models.get(name)
     }

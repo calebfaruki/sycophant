@@ -6,7 +6,7 @@ policies:
   - ../policy.yaml
 resources:
   - command.yaml
-userinfo: ../operator.yaml
+userinfo: ../sysadmin.yaml
 results:
   - policy: command-provision-tenant
     isValidatingAdmissionPolicy: true

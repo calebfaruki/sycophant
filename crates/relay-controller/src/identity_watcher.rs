@@ -1,14 +1,3 @@
-//! Watch the `relay-identity` ConfigMaps and keep the relay's live identity
-//! table in sync.
-//!
-//! Revocation cannot wait for a pod roll, so this is a hot reload: every
-//! delivery replaces the table wholesale, via the shared
-//! [`shared::configmap_watcher::watch_configmaps`].
-//!
-//! ConfigMaps that fail validation are reported twice: in the log, and as a
-//! Warning Event naming the ConfigMap. ConfigMaps have no status subresource,
-//! so `kubectl describe` is the operator's only surface.
-
 use std::sync::Arc;
 
 use k8s_openapi::api::core::v1::ConfigMap;
@@ -18,16 +7,10 @@ use tokio::sync::RwLock;
 
 use crate::identity::{apply_delivery, IdentityTable, RowError};
 
-/// `reportingController` on every Event this module publishes.
 const REPORTING_CONTROLLER: &str = "relay-controller";
 
-/// The label every relay-identity ConfigMap carries.
 const IDENTITY_LABEL: &str = "sycophant.md/type=relay-identity";
 
-/// Watch the relay-identity ConfigMaps in `namespace`, swapping `table` on
-/// every delivery. `ready_tx` fires once the initial sync has landed. Each
-/// delivery's rejected ConfigMaps are published as Warning Events off the
-/// watch loop, since the shared watcher's merge step is synchronous.
 pub async fn watch_identities(
     client: KubeClient,
     namespace: &str,
@@ -63,8 +46,6 @@ pub async fn watch_identities(
     .await
 }
 
-/// Raise one Warning Event per rejected ConfigMap, each naming the ConfigMap
-/// and why it was rejected. A clean delivery publishes nothing.
 pub async fn publish_row_errors(
     client: &KubeClient,
     namespace: &str,
@@ -84,9 +65,6 @@ pub async fn publish_row_errors(
     );
 
     for err in errors {
-        // The Event hangs off the offending ConfigMap so `kubectl describe`
-        // finds it; a conflict error names no single ConfigMap, so it hangs
-        // off the first delivery member instead.
         let regarding = cms
             .iter()
             .find(|cm| cm.metadata.name.as_deref() == Some(err.key.as_str()))
@@ -100,8 +78,6 @@ pub async fn publish_row_errors(
                 &Event {
                     type_: EventType::Warning,
                     reason: "InvalidIdentityRow".into(),
-                    // Per-row so each rejected ConfigMap stays separately
-                    // addressable rather than collapsing into one series.
                     action: format!("ValidateRow:{}", err.key),
                     note: Some(format!(
                         "identity row \"{}\" rejected and treated as absent: {}",

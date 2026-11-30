@@ -8,7 +8,7 @@ spec:
     sycophant-system, never change or delete one, and a tenant command is
     refused without an entitlement record (named by the tenant hash) naming its
     sender, from anyone but an existing tenant's owner, and for a suspended
-    tenant, the operator's included. A refused command starts no install.
+    tenant, the sysadmin's included. A refused command starts no install.
   timeouts:
     exec: 120s
   bindings:
@@ -111,7 +111,7 @@ spec:
               for n in "n$TOKEN" "w$TOKEN" "e$TOKEN"; do
                 drop_tenant "$(tenant_hash "$A" "$n")"
               done
-    - name: a-suspended-tenant-refuses-the-operator
+    - name: a-suspended-tenant-refuses-the-sysadmin
       try:
         - script:
             env:
@@ -123,8 +123,8 @@ spec:
               S=$(tenant_hash "$A" "s$TOKEN")
               # A cleanup time far ahead, so Kyverno leaves the namespace alone.
               tenant_ns "tenant-$S" "$A" "2099-01-01T000000Z" | kubectl apply -f - >/dev/null
-              tenant_command "s$TOKEN" "$OPERATOR" "$S" | refused "a tenant command is refused while its tenant is suspended" \
-                "the operator's tenant command for a suspended tenant" as_admin "$OPERATOR" create -f -
+              tenant_command "s$TOKEN" "$SYSADMIN" "$S" | refused "a tenant command is refused while its tenant is suspended" \
+                "the sysadmin's tenant command for a suspended tenant" as_admin "$SYSADMIN" create -f -
       cleanup:
         - script:
             env:

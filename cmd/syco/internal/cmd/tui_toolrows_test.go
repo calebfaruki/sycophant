@@ -1,6 +1,3 @@
-// The tests in this file cover tool calls in the transcript: one row per
-// call, live and from history, each ending with how the call went.
-
 package cmd
 
 import (
@@ -26,8 +23,6 @@ func linesWith(view, s string) []string {
 	return out
 }
 
-// toolRowText is the one row of tool name in view, trailing blanks dropped,
-// or "" when there is not exactly one.
 func toolRowText(view, name string) string {
 	rows := linesWith(view, "⚙ "+name)
 	if len(rows) != 1 {
@@ -41,10 +36,8 @@ func TestTUILiveToolCallIsOneRowWithItsArgumentThatTurnsFromRunningToCheckedInPl
 	_, d, s := tuiTurn(t, msgID)
 	d.update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	s.push(toolStartFrame(msgID, "tool-1", "Read"))
-	// The input arrives in pieces, as the model writes it.
 	s.push(toolInputFrame(msgID, "tool-1", `{"file_pa`))
 	s.push(toolInputFrame(msgID, "tool-1", `th":"/srv/ToolPathOcelot.txt"}`))
-	// The model has written the call. It has not run yet.
 	s.push(itemStopFrame(msgID, "tool-1", outcomeNone))
 	s.push(streamTextFrames(msgID, "item-after", "AfterWrittenStopOcelot")...)
 
@@ -80,8 +73,6 @@ func TestTUILiveToolCallIsOneRowWithItsArgumentThatTurnsFromRunningToCheckedInPl
 	}
 }
 
-// Each outcome the harness reports ends the call's row. A call the user
-// stopped keeps its row, ending "stopped", once the turn is cancelled too.
 func TestTUILiveToolRowEndsWithTheOutcomeTheHarnessReports(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -116,8 +107,6 @@ func TestTUILiveToolRowEndsWithTheOutcomeTheHarnessReports(t *testing.T) {
 	}
 }
 
-// A call the model was still writing when the user stopped the turn never
-// ran, so its row goes. A call that already ran keeps its row.
 func TestTUIToolCallStillBeingWrittenWhenTheTurnIsStoppedLeavesTheLiveChat(t *testing.T) {
 	const msgID = "msg-tool-cancel"
 	_, d, s := tuiTurn(t, msgID)
@@ -156,8 +145,6 @@ func TestTUIToolCallOpenWhenTheTurnFailsEndsWithACross(t *testing.T) {
 	}
 }
 
-// The turn ends while the call is open: neither the turn end nor the reload
-// it brings, whose history has no result for the call, marks it ✓.
 func TestTUITurnThatEndsWithACallStillOpenMarksNoCheck(t *testing.T) {
 	const msgID = "msg-tool-idle"
 	f, d, s := tuiTurn(t, msgID)
@@ -175,9 +162,6 @@ func TestTUITurnThatEndsWithACallStillOpenMarksNoCheck(t *testing.T) {
 	}
 }
 
-// A reload draws each call from the outcome saved for it. A result saved
-// before outcomes were shows by its error flag. A call with no result is
-// open.
 func TestTUIReloadedToolRowsEndWithTheOutcomeHistorySaved(t *testing.T) {
 	f, _ := newClientEnv(t)
 	result := func(id string, outcome commonpb.ToolOutcome, isError bool) *commonpb.HistoryEntry {
@@ -250,11 +234,8 @@ func TestTUIToolArgumentIsOneLineCutToTheScreenWidth(t *testing.T) {
 func TestTUIHistoryToolRowsShowTheFieldEachToolTouched(t *testing.T) {
 	f, _ := newClientEnv(t)
 	cases := []struct{ name, input, want string }{
-		// A known tool shows its field, not the first string field.
 		{"Write", `{"content":"body","file_path":"/r/FieldWriteSkua"}`, "⚙ Write  /r/FieldWriteSkua ✓"},
-		// An unknown tool shows its first string field.
 		{"FrobnicateWidget", `{"count":3,"target":"FirstStringPuffin","other":"SecondStringTern"}`, "⚙ FrobnicateWidget  FirstStringPuffin ✓"},
-		// No string field, or input that does not parse: the name alone.
 		{"ReadArchive", `{"archive":1}`, "⚙ ReadArchive ✓"},
 		{"BrokenInputTool", `{"path":`, "⚙ BrokenInputTool ✓"},
 	}

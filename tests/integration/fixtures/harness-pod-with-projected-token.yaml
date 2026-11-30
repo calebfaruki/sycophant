@@ -13,7 +13,6 @@ spec:
     - name: harness-auth
       projected:
         sources:
-          # kube-apiserver audience — agent VAP rejects.
           - serviceAccountToken:
               path: token
               audience: kubernetes.default.svc

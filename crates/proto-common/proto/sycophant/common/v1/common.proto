@@ -3,7 +3,6 @@ package sycophant.common.v1;
 
 option go_package = "github.com/sycophant-md/sycophant/cmd/syco/internal/proto/sycophant/common/v1";
 
-// --- Core types ---
 
 message ContentBlock {
   oneof block {
@@ -53,22 +52,16 @@ message Message {
   optional bool is_error = 5;
 }
 
-// Who sent a user entry.
 message Sender {
   oneof from {
-    // The person's authenticated subject.
     string person = 1;
-    // The sub-agent's path, `<sub-agent>/<id>`.
     string sub_agent = 2;
-    // The parent agent's name.
     string parent_agent = 3;
     bool sycophant = 4;
   }
   optional string display_name = 5;
 }
 
-// What a conversation entry is. A clear entry has no content and the model
-// never sees it.
 enum EntryKind {
   ENTRY_KIND_MESSAGE = 0;
   ENTRY_KIND_CLEAR = 1;
@@ -82,7 +75,6 @@ enum StopReason {
   MAX_TOKENS = 3;
 }
 
-// --- Agents ---
 
 message ListAgentsRequest {}
 
@@ -91,12 +83,8 @@ message ListAgentsResponse {
   string display_name = 2;
 }
 
-// --- Channel stream I/O ---
 
 message ChannelStreamAck {
-  // Server-minted opaque UUID. Echo on every ChannelStreamIngest; valid only
-  // within the lifetime of the originating ChannelStreamReceive
-  // response stream.
   string channel_stream_id = 1;
 }
 
@@ -116,19 +104,15 @@ message ChannelStreamOutbound {
   reserved "catch_up_complete", "replay_impossible";
 }
 
-// Periodic liveness signal, sent on every channel stream at the relay's
-// heartbeat interval.
 message Heartbeat {
   reserved 1;
 }
 
-// --- Sub-agent events ---
 
 message SubAgentStarted {
   string path = 1;
 }
 
-// A sub-agent's turn ended: its final answer, or why it failed.
 message SubAgentFinished {
   string path = 1;
   oneof outcome {
@@ -141,26 +125,15 @@ message SubAgentStopped {
   string path = 1;
 }
 
-// --- Streamed activity items (client-harness protocol, first slice) ---
-//
-// Carries one class of live turn activity — streamed text and tool calls —
-// from the harness to the client as it is produced, instead of a single
-// terminal reply. A top-level ChannelStreamOutbound variant (not nested in the
-// reply). Each item's start/delta/stop frames share `item_id`; every frame
-// carries an `event_id`. Streaming-only: not persisted as individual log
-// events.
 message StreamItem {
   reserved 1;
-  // Stable per frame.
   string event_id = 2;
-  // Shared across an item's start / delta / stop frames.
   string item_id = 3;
   oneof phase {
     ItemStart start = 5;
     ItemDelta delta = 6;
     ItemStop stop = 7;
   }
-  // The relay-minted id of the user message whose turn produced this item.
   string message_id = 10;
   reserved 4, 8, 9;
   reserved "conversation_id", "parent_conversation_id", "agent_name";
@@ -187,7 +160,6 @@ message ItemDelta {
 }
 
 message ItemStop {
-  // Set on a tool item's stop, unset on a text stop.
   ToolOutcome outcome = 1;
 }
 
@@ -198,96 +170,57 @@ message ChannelStreamSend {
   EntryKind kind = 3;
 }
 
-// Streaming turn-lifecycle phase of the agent's one conversation. The state
-// is the agent's, whoever started the turn: the relay sends it to every
-// ChannelStreamReceive subscriber of the agent so clients can render a
-// "working" indicator without polling or per-tool detail.
 message TurnStateEvent {
   TurnState state = 1;
   reserved 2;
   reserved "conversation_id";
-  // Human-readable failure reason; set only when state == FAILED.
   string reason = 3;
-  // Machine-readable failure code (e.g. gRPC status code as a string);
-  // set only when state == FAILED.
   string code = 4;
   reserved 5, 6;
   reserved "agent_name", "system_prompt_sha256";
-  // The relay-minted id of the user message whose turn this state belongs
-  // to. Set on the harness's turn-start and terminal frames; absent on
-  // replay frames and GetTurnState answers.
   string message_id = 7;
 }
 
 enum TurnState {
   TURN_STATE_UNSPECIFIED = 0;
-  // No active turn. Default for an agent with no recorded state; emitted
-  // after the assistant message persists.
   TURN_STATE_IDLE = 1;
-  // Turn is in flight on the cluster.
   TURN_STATE_WORKING = 2;
-  // Turn ended in failure (inference job reaped/crashed, idle-timeout, or a
-  // TurnError). Carries a reason/code on TurnStateEvent. Distinct from
-  // IDLE so the client can show an actionable error and re-enable input.
   TURN_STATE_FAILED = 5;
-  // Turn was cancelled by the client (local stop). Terminal, like FAILED,
-  // but not an error — client re-enables input without an error banner.
   TURN_STATE_CANCELLED = 6;
 }
 
-// UserMessage is the canonical "user said something" event. Flows from
-// the relay gateway to the harness. `reply_channel_stream` is the
-// server-minted channel_stream_id (UUID) stamped by the gateway after
-// ChannelStreamIngest message ingress. Opaque to clients;
-// only valid within the lifetime of the originating ChannelStreamReceive
-// stream.
 message UserMessage {
   repeated ContentBlock content = 1;
-  // Stamped by the relay with the authenticated subject the channel stream
-  // is bound to; any client-supplied value is ignored.
   string sender = 2;
   optional string reply_channel_stream = 3;
-  // Minted fresh by the relay for each ingested user message; never
-  // accepted from a client. The harness echoes it on that turn's frames.
   string message_id = 6;
   string sender_name = 7;
   reserved 4, 5;
   reserved "conversation_id", "grants";
 }
 
-// --- Conversation history ---
 
 message GetConversationHistoryRequest {
   reserved 1, 3;
   reserved "conversation_id", "owner";
-  // Max number of recent entries; 0 / unset → the whole current window.
   optional uint32 limit = 2;
   string agent = 4;
 }
 
 message GetConversationHistoryResponse {
-  // Recent entries in oldest-to-newest order (tail of the log).
   repeated HistoryEntry entries = 1;
-  // Total log length at snapshot time. Lets the caller see if it
-  // received a truncated view.
   uint64 total_seq = 2;
-  // True when `limit` clipped the head of the log.
   bool truncated = 3;
 }
 
 message HistoryEntry {
-  // 1-indexed sequence in the conversation log.
   uint64 seq = 1;
-  // RFC 3339 timestamp from when the entry was appended.
   string ts = 2;
-  // The persisted message — role, content blocks, tool calls, etc.
   Message message = 3;
   reserved 4;
   reserved "tag";
-  // Set on a user entry.
   Sender sender = 5;
   EntryKind kind = 6;
-  // Set on a tool result entry, unset on entries saved before this field.
   ToolOutcome outcome = 7;
 }
 
@@ -297,7 +230,6 @@ message GetTurnStateRequest {
   string agent = 2;
 }
 
-// Client-initiated local stop of the agent's running turn.
 message CancelTurnRequest {
   reserved 1;
   reserved "conversation_id";
@@ -305,56 +237,41 @@ message CancelTurnRequest {
 }
 
 message CancelTurnResponse {
-  // False if no turn was in flight.
   bool cancelled = 1;
 }
 
-// Take back the caller's newest message still waiting in the agent's queue.
 message TakeBackMessageRequest {
   string agent = 1;
-  // Set only by the relay, to the caller's authenticated subject; any
-  // client-supplied value is ignored.
   string sender = 2;
 }
 
 message TakeBackMessageResponse {
-  // False if the caller had no queued message; nothing was removed.
   bool taken = 1;
   repeated ContentBlock content = 2;
 }
 
-// Cut the agent's conversation log in place to one clear entry; nothing is
-// archived.
 message ClearContextRequest {
   string agent = 1;
-  // Set only by the relay, to the caller's authenticated subject; any
-  // client-supplied value is ignored.
   string sender = 2;
   string sender_name = 3;
 }
 
 message ClearContextResponse {}
 
-// Close the agent's current conversation window and start a new one whose
-// first entry is a summary of the closed one, written by the agent's model.
 message CompactContextRequest {
   string agent = 1;
-  // Set only by the relay, to the caller's authenticated subject; any
-  // client-supplied value is ignored.
   string sender = 2;
   string sender_name = 3;
 }
 
 message CompactContextResponse {}
 
-// --- Sub-agent commands ---
 
 message ListSubAgentsRequest {
   string agent = 1;
 }
 
 message ListSubAgentsResponse {
-  // The paths, `<sub-agent>/<id>`, of the agent's ready sub-agents.
   repeated string paths = 1;
 }
 
@@ -367,8 +284,6 @@ message MessageSubAgentRequest {
   string agent = 1;
   string path = 2;
   string text = 3;
-  // Set only by the relay, to the caller's authenticated subject; any
-  // client-supplied value is ignored.
   string sender = 4;
   string sender_name = 5;
 }
@@ -382,10 +297,8 @@ message StopSubAgentRequest {
 
 message StopSubAgentResponse {}
 
-// --- Tool dispatch ---
 
 message WatchToolsRequest {
-  // The agent whose tool catalog this stream watches.
   string agent = 1;
 }
 
@@ -397,8 +310,6 @@ message ToolInfo {
   string name = 1;
   string description = 2;
   string parameters_json = 3;
-  // Toolset this tool belongs to. The harness needs it to give each
-  // call its toolset's Secrets.
   string toolset = 4;
 }
 
@@ -407,11 +318,7 @@ message CallToolRequest {
   string input_json = 2;
   reserved 3;
   reserved "conversation_id";
-  // The agent the call runs in. The relay authorizes it against the
-  // caller's live reach before forwarding.
   string agent = 4;
-  // Set only by the relay, to the caller's authenticated subject; any
-  // client-supplied value is ignored.
   string sender = 5;
   string sender_name = 6;
 }
@@ -421,34 +328,19 @@ message CallToolResponse {
   bool is_error = 2;
 }
 
-// How a tool call ended. The runtime is the only party that can tell a
-// user cancel from a timeout from a genuine non-zero exit, so it stamps one
-// of these on the terminal frame. Every downstream error state is derived as
-// `outcome != DONE`, so error and outcome can never contradict. Mirrors
-// TurnState's terminal split (FAILED / CANCELLED), with one L on CANCELED.
 enum ToolOutcome {
   TOOL_OUTCOME_UNSPECIFIED = 0;
-  // Clean exit (exit code 0). The only non-error outcome.
   TOOL_OUTCOME_DONE = 1;
-  // A genuine non-zero exit, an image-reference failure, or a timeout —
-  // every non-cancel failure folds here.
   TOOL_OUTCOME_FAILED = 2;
-  // A user cancel killed the child. Terminal but not an error: the killed
-  // child still reports the -1 sentinel exit, only the outcome distinguishes it.
   TOOL_OUTCOME_CANCELED = 3;
 }
 
-// One typed frame of a tool call's streamed output. The runtime emits an
-// ordered sequence of these — stdout / stderr / image — terminating in exactly
-// one ToolComplete. stdout and image form the model-facing result; stderr is
-// excluded from it (kept for the execution log, and surfaced only on a
-// survived non-zero exit).
 message ToolResultFrame {
   oneof frame {
-    string stdout = 1;      // scrubbed, image-markers removed
-    string stderr = 2;      // scrubbed
-    ImageBlock image = 3;   // assembled toolset-side
-    ToolComplete complete = 4;  // terminal
+    string stdout = 1;
+    string stderr = 2;
+    ImageBlock image = 3;
+    ToolComplete complete = 4;
   }
 }
 
@@ -457,8 +349,6 @@ message ToolComplete {
   int32 exit_code = 2;
 }
 
-// Dispatch response: the server-minted call_id the client cancels by and
-// awaits the result on, returned before the call resolves.
 message DispatchToolResponse {
   string call_id = 1;
 }
@@ -467,7 +357,6 @@ message AwaitToolResultRequest {
   string call_id = 1;
   reserved 2;
   reserved "conversation_id";
-  // The agent the call runs in.
   string agent = 3;
 }
 
@@ -476,87 +365,46 @@ message CancelToolRequest {
 }
 
 message CancelToolResponse {
-  // False if no in-flight call matched the call_id.
   bool cancelled = 1;
 }
 
-// --- External channel-stream RPCs ---
 
 message ChannelStreamIngestRequest {
-  // The channel_stream_id received as the first frame on the ChannelStreamReceive
-  // response stream. Server-minted; opaque to clients.
   string channel_stream_id = 1;
-  // The user's message payload. The agent comes from the
-  // channel_stream_id's server-side binding (NOT from this field) so external
-  // callers cannot inject into other agents.
-  //
-  // Exactly one of `user_message` / `client_response` MUST be set per
-  // call. Both-set or neither-set → InvalidArgument at the handler.
   UserMessage user_message = 2;
-  // Reply to a prior ServerRequest the client received over its
-  // ChannelStreamReceive stream. Correlation key is request_id.
   ClientResponse client_response = 3;
-  // Methods the sending device is willing to render when the agent
-  // dispatches a ServerRequest. Last-sender-wins per channel stream; sent on
-  // every ingest. Names match ServerRequest.method values.
   repeated string supported_methods = 4;
   reserved 5;
   reserved "conversation_id";
 }
 
 message ChannelStreamIngestAck {
-  // Echoed for caller correlation.
   string channel_stream_id = 1;
   reserved 2;
   reserved "conversation_id";
-  // The relay-minted id of the ingested user message.
   string message_id = 3;
 }
 
 message ChannelStreamReceiveRequest {
-  // Free-form, untrusted, log-only label for operator debugging.
   optional string channel_hint = 1;
-  // The agent this receive stream serves. Every agent-scoped
-  // request names its agent; the relay authorizes it per credential
-  // class.
   string agent = 2;
-  // The channel path's sender: the platform user ID the channel reports
-  // verbatim. The relay resolves it to a subject through the operator's
-  // handle binding; the channel vouches for no one.
   string sender = 3;
   reserved 4;
   reserved "resume_after_seq";
 }
 
-// --- Subscribe RPCs ---
 
 message SubscribeRequest {}
 
-// --- Server-initiated tool dispatch (cluster → client) ---
-//
-// JSON-RPC-shaped envelope over the existing channel stream. The agent emits a
-// tool call for a client-implemented tool (e.g., RevealPath); the
-// controller forwards it as a ChannelStreamOutbound::ServerRequest; the
-// client either acts on it (notification — empty request_id) or
-// responds with a matching ClientResponse on ChannelStreamIngest.
 
 message ServerRequest {
-  // Empty string → notification (fire-and-forget). The client MUST NOT
-  // emit a ClientResponse. Non-empty → the client MUST eventually
-  // respond with a ClientResponse echoing this request_id.
   string request_id = 1;
-  // Tool name. Must be in the client's last-advertised supported_methods
-  // set or the controller refuses to dispatch.
   string method = 2;
-  // Opaque JSON object — same convention as ToolCall.input_json.
   string params_json = 3;
 }
 
 message ClientResponse {
-  // Echoes the originating ServerRequest.request_id.
   string request_id = 1;
-  // Exactly one of result_json / error MUST be set. Both-set or
-  // neither-set → InvalidArgument at the handler.
   string result_json = 2;
   ClientResponseError error = 3;
 }
@@ -566,7 +414,6 @@ message ClientResponseError {
   string message = 2;
 }
 
-// --- Internal: harness → relay server-request emit ---
 
 message SendServerNotificationRequest {
   reserved 1, 4, 5;
@@ -576,28 +423,20 @@ message SendServerNotificationRequest {
 }
 
 message SendServerNotificationResponse {
-  // Best-effort: true if any channel stream for the agent that advertises
-  // the method enqueued it.
   bool delivered = 1;
 }
 
 message SendServerRequestAndAwaitRequest {
   reserved 1;
-  // Caller-supplied correlation id. Harness uses the LLM's
-  // tool_call_id so the agent loop carries one identifier.
   string request_id = 2;
   string method = 3;
   string params_json = 4;
-  // Server-side wait cap in seconds. The controller clamps to a sane
-  // range. Zero falls back to a server default.
   uint32 timeout_seconds = 5;
   reserved 6, 7;
   reserved "agent";
 }
 
 message SendServerRequestAndAwaitResponse {
-  // Exactly one of result_json / error / timed_out / unknown_channel_stream /
-  // unsupported_method MUST be set on success-shaped outcomes.
   string result_json = 1;
   ClientResponseError error = 2;
   bool timed_out = 3;

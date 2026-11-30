@@ -1,5 +1,3 @@
-# toolset.image is pushed to the in-cluster registry automatically by
-# `sycoadm toolset up`; the tools label is read from the image.
 toolset:
   name: hello-world
   tenant: hello-world

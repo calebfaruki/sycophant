@@ -1,6 +1,4 @@
 # shellcheck shell=bash
-# tests/unit/lib.sh — shared boilerplate for unit acceptance scripts.
-# The caller must set HERE before sourcing.
 # shellcheck disable=SC2154  # HERE is set by the caller.
 # shellcheck disable=SC2034  # ROOT is used by the sourcing scripts.
 ROOT="$(cd "$HERE/../../.." && pwd)"
@@ -20,10 +18,8 @@ bad() {
   printf 'FAIL %s\n    %s\n' "$1" "$2"
 }
 
-# helm_err: helm's error from stdin, without its --debug hint line.
 helm_err() { grep -v '^Use --debug flag'; }
 
-# capture <out> <cmd...>: runs cmd into $WORK/<out>.yaml, .err and .rc.
 capture() {
   local out="$1"
   shift

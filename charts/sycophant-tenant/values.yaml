@@ -1,28 +1,12 @@
-# Tenant namespace ownership. When true (self-host), the chart creates the
-# tenant namespace and stamps the perimeter + Pod Security labels on it. Set
-# false when the namespace is pre-created and labelled by the provisioner (the
-# provision-command install path), so the chart installs into the existing ns.
 namespace:
   create: true
 
-# Container images. Pre-1.0: defaults are LOCAL builds (tag: local,
-# pullPolicy: Never). No images are published yet — build them and load
-# them onto your nodes (e.g. `k3d image import`), or override these to
-# your own registry refs to pull instead.
-
-# Relay controller -- the client-facing gateway.
-# Watches the relay-identity ConfigMaps, authenticates every caller by
-# TokenReview, authorizes every request by a Kubernetes access review, and
-# relays inbound user messages to the per-agent harness.
 relay:
   image: relay-controller
   tag: local
   pullPolicy: Never
   heartbeatIntervalSecs: 15
 
-# install-wait: post-install/post-upgrade helm hook that waits for every
-# sycophant workload Deployment to become Available. Alpine + kubectl helper
-# (needs `sh` for the hook's `command: [sh, -c]`).
 installWait:
   image: sycophant-kubectl
   tag: local
@@ -33,10 +17,6 @@ idp:
   audience: ""
   certificateAuthority: ""
 
-# Headscale — per-tenant tailnet coordination server. Disabled by default;
-# enable with headscale.enabled=true and set serverUrl to the address
-# tailscale clients will reach headscale at (e.g. http://localhost:8080 for
-# local dev, https://hs.example.com for production with ACME).
 headscale:
   enabled: false
   image: headscale/headscale

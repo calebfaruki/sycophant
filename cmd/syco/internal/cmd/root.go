@@ -1,4 +1,3 @@
-// Package cmd implements the syco CLI commands.
 package cmd
 
 import (
@@ -16,7 +15,6 @@ type caretWriter struct {
 	held []byte
 }
 
-// Write holds back a character split across writes until the rest arrives.
 func (w *caretWriter) Write(p []byte) (int, error) {
 	b := append(w.held, p...)
 	cut := len(b)
@@ -33,7 +31,6 @@ func (w *caretWriter) Write(p []byte) (int, error) {
 	return len(p), err
 }
 
-// Root returns the top-level cobra command for the syco CLI.
 func Root() *cobra.Command {
 	root := &cobra.Command{
 		Use:          "syco",

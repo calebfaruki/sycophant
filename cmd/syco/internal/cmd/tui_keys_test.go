@@ -1,5 +1,3 @@
-// The tests in this file cover the chat keys and commands.
-
 package cmd
 
 import (
@@ -17,8 +15,6 @@ import (
 )
 
 const stopping = "stopping…"
-
-// --- Esc ---
 
 func TestTUIEscDuringTurnCancelsItAndShowsStoppingUntilCancelled(t *testing.T) {
 	const msgID = "msg-esc-cancel"
@@ -60,11 +56,6 @@ func TestTUIEscTakesBackAQueuedMessageIntoTheInputWithoutCancelling(t *testing.T
 	}
 }
 
-// Only the gateway's turn-state frames say a turn is running: the ingest
-// ack alone does not. The message waiting with no turn running (one queued
-// behind a clear or compact) is not drawn. Esc then still takes it back
-// into the input and, with no turn running, cancels nothing. A second Esc,
-// with nothing left to take back, neither quits nor cancels.
 func TestTUIAckWithNoTurnStateShowsNothingNotWorkingAndEscTakesItBackWithoutCancellingOrQuitting(t *testing.T) {
 	f, d, _ := connectedTUI(t)
 	d.send("WaitingHeron")
@@ -98,8 +89,6 @@ func TestTUIAckWithNoTurnStateShowsNothingNotWorkingAndEscTakesItBackWithoutCanc
 	f.noCancel(t, 300*time.Millisecond)
 }
 
-// A profile that names an agent opens straight into the chat. Esc before
-// the first connect lands does nothing: no RPC, no crash.
 func TestTUIEscBeforeTheFirstConnectDoesNothing(t *testing.T) {
 	newClientEnv(t)
 	cfgDir, p, token := testProfile(t)
@@ -111,9 +100,6 @@ func TestTUIEscBeforeTheFirstConnectDoesNothing(t *testing.T) {
 	}
 }
 
-// After the stream drops mid-turn and while the reconnect is failing, Esc
-// sends nothing and shows no error; once the reconnect lands Esc takes a
-// message back again.
 func TestTUIEscDuringAReconnectAfterADropDoesNothingUntilReconnected(t *testing.T) {
 	f, d, s := tuiTurn(t, "msg-esc-drop")
 	d.fastRetries()
@@ -144,7 +130,6 @@ func TestTUIEscDuringAReconnectAfterADropDoesNothingUntilReconnected(t *testing.
 	})
 }
 
-// Esc while "stopping…" shows still takes back a message sent after it.
 func TestTUIEscWhileStoppingStillTakesBackAMessageSentAfterIt(t *testing.T) {
 	f, d, _ := tuiTurn(t, "msg-esc-stopping")
 	d.update(keyPress(tea.KeyEscape))
@@ -174,8 +159,6 @@ func TestTUICancelTurnErrorShowsInTranscriptAndKeepsRunning(t *testing.T) {
 	})
 }
 
-// --- Queue ---
-
 func TestTUIEnterDuringTurnSendsEachMessageAtOnceShowsNothingUntilItsTurnStartsAndUpRecallsTheLast(t *testing.T) {
 	const msgID = "msg-queue-show"
 	f, d, stream := tuiTurn(t, msgID)
@@ -196,8 +179,6 @@ func TestTUIEnterDuringTurnSendsEachMessageAtOnceShowsNothingUntilItsTurnStartsA
 	d.wantInput("Up after sending mid-turn", "SentSecondPangolin")
 	d.update(keyPress(tea.KeyDown))
 
-	// The first message's turn starts. The log holds the messages up to
-	// it, not the one still queued behind it.
 	f.setHistory(userEntry("UserTurnLynx"), userEntry("SentFirstWombat"))
 	stream.push(turnStateFrame(msgID, commonpb.TurnState_TURN_STATE_IDLE))
 	stream.push(turnStateFrame("msg-wombat", commonpb.TurnState_TURN_STATE_WORKING))
@@ -210,9 +191,6 @@ func TestTUIEnterDuringTurnSendsEachMessageAtOnceShowsNothingUntilItsTurnStartsA
 	}
 }
 
-// A turn-start frame can reach the TUI before its message's ingest ack.
-// The message shows nothing from Enter, shows sent at its turn start, and
-// the late ack changes nothing.
 func TestTUISentMessageShowsOnlyAtItsTurnStartEvenBeforeItsAck(t *testing.T) {
 	const msgID = "msg-early-otter"
 	f, d, stream := connectedTUI(t)
@@ -234,8 +212,6 @@ func TestTUISentMessageShowsOnlyAtItsTurnStartEvenBeforeItsAck(t *testing.T) {
 	}
 }
 
-// A message the relay refuses shows the reason and goes back into the
-// input. The stream is fine, so the TUI stays connected.
 func TestTUIRefusedMessageShowsTheReasonAndReturnsToTheInputStillConnected(t *testing.T) {
 	f, d, _ := connectedTUI(t)
 	f.failIngests(status.Error(codes.PermissionDenied, "IngestRefusedKite"))
@@ -252,7 +228,6 @@ func TestTUIRefusedMessageShowsTheReasonAndReturnsToTheInputStillConnected(t *te
 	}
 }
 
-// A reload answered after a later one started changes nothing.
 func TestTUISupersededReloadChangesNothing(t *testing.T) {
 	_, d, _ := tuiTurn(t, "msg-stale-reload")
 	before := d.transcript()
@@ -263,7 +238,6 @@ func TestTUISupersededReloadChangesNothing(t *testing.T) {
 	}
 }
 
-// A turn start's reload answered after a reconnect landed changes nothing.
 func TestTUIReloadSupersededByAReconnectChangesNothing(t *testing.T) {
 	_, d, s := tuiTurn(t, "msg-stale-reconnect")
 	gen := d.model.(*tuiModel).reloadGen
@@ -275,7 +249,6 @@ func TestTUIReloadSupersededByAReconnectChangesNothing(t *testing.T) {
 	}
 }
 
-// A turn start's reload answered after a /clear ran changes nothing.
 func TestTUIReloadSupersededByAClearChangesNothing(t *testing.T) {
 	f, d, _ := tuiTurn(t, "msg-stale-clear")
 	gen := d.model.(*tuiModel).reloadGen
@@ -291,8 +264,6 @@ func TestTUIReloadSupersededByAClearChangesNothing(t *testing.T) {
 	}
 }
 
-// Frames that arrive while a turn start's reload is on its way stay in the
-// transcript after it.
 func TestTUIFramesBeforeTheTurnStartReloadStayAfterIt(t *testing.T) {
 	const msgID = "msg-live-reload"
 	f, d, stream := connectedTUI(t)
@@ -325,10 +296,7 @@ func TestTUIInputStaysBlockedWhileApprovalShows(t *testing.T) {
 	d.wantInput("the y answer", "")
 }
 
-// --- Context commands ---
-
 func TestTUIClearAndCompactCallTheirRPCsAndShowARefusal(t *testing.T) {
-	// An empty conversation: the result shows even from the start screen.
 	f, d, _ := connectedTUI(t)
 
 	d.typeEnter("/clear")
@@ -377,8 +345,6 @@ func TestTUICompactRedrawsTheConversation(t *testing.T) {
 	}
 }
 
-// A clear that ran shows so even when reading the conversation after it
-// fails.
 func TestTUIClearThatRanShowsItsNoticeThenTheReloadError(t *testing.T) {
 	f, d, _ := startedTUI(t, "UserBeforeClearPuffin")
 	f.failHistory(status.Error(codes.Unavailable, "HistoryDownSkua"))
@@ -397,8 +363,6 @@ func TestTUIClearThatRanShowsItsNoticeThenTheReloadError(t *testing.T) {
 	}
 }
 
-// Reply text still streaming when a /clear lands does not come back when
-// its turn ends.
 func TestTUIClearDropsTheReplyStillStreaming(t *testing.T) {
 	const msgID = "msg-clear-streaming"
 	f, d, s := tuiTurn(t, msgID)
@@ -411,8 +375,6 @@ func TestTUIClearDropsTheReplyStillStreaming(t *testing.T) {
 	d.waitView("the clear notice", time.Now().Add(5*time.Second), func(string) bool {
 		return strings.Contains(d.transcript(), "context cleared")
 	})
-	// Hold the reload at the turn's end: it redraws the cleared
-	// conversation and would hide the reply.
 	release := f.holdHistory()
 	defer release()
 	d.finishTurn(s, msgID)
@@ -421,10 +383,6 @@ func TestTUIClearDropsTheReplyStillStreaming(t *testing.T) {
 	}
 }
 
-// --- Scrolling ---
-
-// tallTranscript opens the TUI on an agent whose conversation is taller
-// than a 12-line screen.
 func tallTranscript(t *testing.T) *tuiDriver {
 	t.Helper()
 	f, _ := newClientEnv(t)
@@ -443,7 +401,6 @@ func tallTranscript(t *testing.T) *tuiDriver {
 
 func TestTUITypingDoesNotScrollTheTranscript(t *testing.T) {
 	d := tallTranscript(t)
-	// Off the bottom, so a key that scrolled either way would move it.
 	d.update(keyPress(tea.KeyPgUp))
 	before := d.transcript()
 

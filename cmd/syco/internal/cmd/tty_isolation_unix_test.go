@@ -10,14 +10,7 @@ import (
 	"time"
 )
 
-// TestMain cuts the test binary off from any terminal before tests run.
-// The chat command starts a full-screen program when it does not refuse
-// first, and that program reads standard input or opens /dev/tty. With
-// standard input on /dev/null and no controlling terminal, such a start
-// fails at once with an error instead of taking over the developer's
-// terminal or waiting for keys.
 func TestMain(m *testing.M) {
-	// Not UTC, so a test shows a time printed in local time.
 	time.Local = time.FixedZone("UTC+5", 5*60*60)
 	if devNull, err := os.Open(os.DevNull); err == nil {
 		os.Stdin = devNull

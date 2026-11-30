@@ -1,20 +1,3 @@
-{{- /*
-The instructions lifecycle: one agent's instructions folder in the store,
-replaced from a provision command's archive or removed by a reap command. The
-jobs run no helm: they write the store's filer, then restart the agent so
-its init container syncs the new folder.
-
-The archive is listed before anything else and refused, with no store call,
-when the listing warns (BusyBox tar strips a leading '/' or '../' with a
-notice and goes on), or names a link or anything but a file or directory.
-
-A file whose line 1 is exactly `---` (after one leading BOM, with one trailing
-CR dropped from each line) opens frontmatter, closed by the next `---` line.
-A file whose frontmatter never closes or is not valid YAML is refused, again
-with no store call. The harness strips only frontmatter that closes, so it
-never serves a file this check would refuse. No `((` may appear here: the
-policy reads it as CEL.
-*/}}
 {{- define "sycophant.instructionsFolder" -}}
 FOLDER="http://seaweedfs.sycophant-system.svc:8888/buckets/sycophant-instructions/system:serviceaccount:$TENANT:ag-$TARGET/"
 {{- end -}}

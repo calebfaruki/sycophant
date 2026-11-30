@@ -1,6 +1,3 @@
-// The tests in this file cover the start screen an empty conversation opens
-// on, until the first message switches to the chat layout.
-
 package cmd
 
 import (
@@ -43,7 +40,6 @@ func TestTUIStartScreenShowsTheLogoAndTheCentredPanelWithTheLineUnderItAndTheCor
 
 	top := at + h + 1
 	edge := panelEdge(t, lines)
-	// top padding, the input, a blank row, the info line.
 	if edge != top+4 {
 		t.Fatalf("panel runs from line %d to its edge at %d, want a one-line input panel right under the logo's blank line:\n%s", top, edge, v)
 	}
@@ -59,7 +55,7 @@ func TestTUIStartScreenShowsTheLogoAndTheCentredPanelWithTheLineUnderItAndTheCor
 	}
 
 	above := at
-	below := 23 - (edge + 2) // blank rows between the group and the corners row
+	below := 23 - (edge + 2)
 	for _, l := range append(append([]string{}, lines[:at]...), lines[edge+2:23]...) {
 		if !isBlank(l) {
 			t.Fatalf("line %q sits outside the start screen's group:\n%s", l, v)

@@ -4,7 +4,7 @@ metadata:
   name: user-command-renders-reach-rolebindings-and-identity-configmap
 spec:
   description: >
-    An applied user command, written by the operator, binds a person: one reach
+    An applied user command, written by the sysadmin, binds a person: one reach
     RoleBinding per listed agent plus the identity ConfigMap; the bound person
     can get only the listed agents' harness Services; an unlisted agent stays
     unreachable; removing the agent or the handle from the command cuts the
@@ -58,8 +58,7 @@ spec:
               # agent is strictly older, so let one tick before writing it.
               sleep 1
               true
-    # The operator writes the command; the person it binds is alice.
-    - name: operator-lists-alice-alpha-and-beta
+    - name: sysadmin-lists-alice-alpha-and-beta
       use:
         template: ../../step-templates/user-command.yaml
         with:
@@ -73,7 +72,7 @@ spec:
             - name: handle_slack
               value: "U0123ABCDEF"
             - name: writer
-              value: operator
+              value: sysadmin
             - name: expect
               value: admitted
     - name: wait-for-user-release
@@ -153,7 +152,6 @@ spec:
               [ "$(kubectl auth can-i get configmaps -n "$TENANT_NS" --as="$ALICE")" = no ] \
                 || { echo "alice can get configmaps; a user command must not grant command writes"; exit 1; }
               true
-    # The operator removes beta from the list.
     - name: rewrite-without-beta
       use:
         template: ../../step-templates/user-command.yaml
@@ -168,7 +166,7 @@ spec:
             - name: handle_slack
               value: "U0123ABCDEF"
             - name: writer
-              value: operator
+              value: sysadmin
             - name: expect
               value: admitted
     - name: rewrite-without-the-agent-cuts-reach
@@ -189,7 +187,6 @@ spec:
               [ "$(kubectl auth can-i get service/ag-beta -n "$TENANT_NS" --as="$ALICE")" = no ] \
                 || { echo "beta still reachable after rewrite"; exit 1; }
               true
-    # The operator removes the slack handle.
     - name: rewrite-without-the-handle
       use:
         template: ../../step-templates/user-command.yaml
@@ -204,7 +201,7 @@ spec:
             - name: handle_slack
               value: ""
             - name: writer
-              value: operator
+              value: sysadmin
             - name: expect
               value: admitted
     - name: rewrite-without-the-handle-drops-the-binding-key
@@ -226,9 +223,6 @@ spec:
                 -o jsonpath='{.data.handle\.slack}' 2>/dev/null)" ] \
                 || { echo "handle.slack survived rewrite without it"; exit 1; }
               true
-    # Reaping an agent deletes its reach Role. Every reach RoleBinding is
-    # owned by that Role, so garbage collection removes it, and an
-    # agent recreated under the same name reaches nobody until listed again.
     - name: a-recreated-agent-reaches-nobody-until-listed-again
       try:
         - script:
@@ -253,7 +247,7 @@ spec:
               # The rewrite must be written strictly after the new Role.
               sleep 1
               true
-    - name: operator-relists-alpha
+    - name: sysadmin-relists-alpha
       use:
         template: ../../step-templates/user-command.yaml
         with:
@@ -267,7 +261,7 @@ spec:
             - name: handle_slack
               value: ""
             - name: writer
-              value: operator
+              value: sysadmin
             - name: expect
               value: admitted
     - name: the-rewrite-restores-reach-to-the-new-agent
@@ -288,11 +282,7 @@ spec:
               [ "$(kubectl auth can-i get service/ag-alpha -n "$TENANT_NS" --as="$ALICE")" = yes ] \
                 || { echo "alice cannot reach ag-alpha after the rewrite"; exit 1; }
               true
-    # A user command is judged against its write time on every attempt:
-    # an agent missing at the write, or created after it while the
-    # installer retries, is refused, and the refusal leaves alice's existing
-    # reach untouched.
-    - name: operator-lists-a-missing-agent
+    - name: sysadmin-lists-a-missing-agent
       use:
         template: ../../step-templates/user-command.yaml
         with:
@@ -306,7 +296,7 @@ spec:
             - name: handle_slack
               value: ""
             - name: writer
-              value: operator
+              value: sysadmin
             - name: expect
               value: admitted
     - name: an-agent-created-after-the-command-is-refused
@@ -365,9 +355,6 @@ spec:
               [ "$(kubectl auth can-i get service/ag-delta -n "$TENANT_NS" --as="$ALICE")" = no ] \
                 || { echo "alice reached ag-delta, created after the command"; exit 1; }
               true
-    # An issuer-prefixed identity holding no write RBAC in this namespace
-    # cannot write a shape-valid command, so the denial is RBAC's, not a
-    # naming rejection.
     - name: a-writer-without-namespace-write-rbac-is-denied
       use:
         template: ../../step-templates/user-command.yaml

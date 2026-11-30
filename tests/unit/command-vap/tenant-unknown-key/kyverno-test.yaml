@@ -6,11 +6,11 @@ policies:
   - ../policy.yaml
 resources:
   - command.yaml
-userinfo: ../operator.yaml
+userinfo: ../sysadmin.yaml
 results:
   - policy: command-provision-tenant
     isValidatingAdmissionPolicy: true
     kind: ConfigMap
     result: fail
     resources:
-      - sycophant-system/provision-tenant-8f6fc2b2f4
+      - sycophant-system/provision-tenant-b882bba5a1

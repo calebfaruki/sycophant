@@ -1,4 +1,3 @@
-{{- /* Every key but name and tenant is the command's data, as written. */ -}}
 {{- with .Values.agent }}
 {{- $data := omit . "name" "tenant" }}
 {{ include "commands.command" (dict "name" (include "commands.name" (dict "verb" "provision" "kind" "agent" "target" .name)) "target" .name "namespace" (include "commands.tenantNs" .tenant) "data" $data) }}

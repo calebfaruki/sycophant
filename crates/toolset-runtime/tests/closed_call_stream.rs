@@ -1,7 +1,3 @@
-//! A tool call's work lives only as long as its stream to the harness. When the
-//! stream ends, however it ends, the pod stops that call's work and leaves the
-//! pod's other calls running.
-
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
@@ -24,9 +20,6 @@ use toolset_runtime::parts::IMAGE_ROOT;
 mod common;
 use common::{alive, KillOnDrop};
 
-/// A named pipe the tool under test reads. The test holds the write end, so
-/// the reader never sees end of file while it lives, and a write to it fails
-/// with a broken pipe once no process has the pipe open for reading.
 struct Fifo {
     path: PathBuf,
     opened: std::sync::mpsc::Receiver<File>,
@@ -41,8 +34,6 @@ impl Fifo {
             .status()
             .expect("mkfifo runs");
         assert!(status.success(), "mkfifo {}", path.display());
-        // A write-only open blocks until a reader opens the pipe, so it runs on
-        // its own thread and hands the file back once the tool has opened it.
         let (tx, opened) = std::sync::mpsc::channel();
         let open_path = path.clone();
         std::thread::spawn(move || {
@@ -61,7 +52,6 @@ impl Fifo {
         self.path.to_str().unwrap().to_string()
     }
 
-    /// Wait until the tool has opened the pipe for reading.
     fn wait_opened(&mut self, what: &str) {
         let f = self
             .opened
@@ -70,7 +60,6 @@ impl Fifo {
         self.writer = Some(f);
     }
 
-    /// Whether some process still has the pipe open for reading.
     fn has_reader(&mut self) -> bool {
         match self.writer.as_mut().expect("opened").write(b"a") {
             Ok(_) => true,
@@ -80,7 +69,6 @@ impl Fifo {
     }
 }
 
-/// Serve `tool` as a pod would, on an ephemeral port, and return its endpoint.
 async fn serve(tool: &str) -> String {
     let reserve = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = reserve.local_addr().unwrap();
@@ -96,8 +84,6 @@ async fn serve(tool: &str) -> String {
     format!("http://{addr}")
 }
 
-/// One call held open from the harness side: its own connection, its
-/// outbound half and its response half. Dropping it ends the call's stream.
 struct HeldCall {
     _client: ToolJobClient<Channel>,
     _outbound: mpsc::Sender<RunToolCommand>,
@@ -151,10 +137,6 @@ fn search_args(fifo: &str) -> HashMap<String, String> {
     ])
 }
 
-/// Two calls of the same built-in tool run on one pod, each blocked reading
-/// its own pipe. Ending the first call's stream stops the first call's work:
-/// its process lets go of the pipe. The second call keeps running. Checked for
-/// Shell and for Search.
 #[tokio::test]
 async fn a_closed_call_stream_stops_only_that_calls_builtin_work() {
     type ArgsFor = fn(&str) -> HashMap<String, String>;
@@ -191,15 +173,11 @@ async fn a_closed_call_stream_stops_only_that_calls_builtin_work() {
             "{tool}: the pod's other call must keep running"
         );
 
-        // End of file on the kept pipe lets the second call finish on its own.
         drop(kept_fifo);
         drop(kept);
     }
 }
 
-/// A command keeps printing and does not die when its output pipe closes.
-/// Once the receiving end of its frame stream is gone, the producer returns
-/// and the command must be dead too, with no cancel fired.
 #[tokio::test]
 async fn a_printing_command_dies_when_its_output_stream_closes() {
     let dir = tempfile::tempdir().unwrap();

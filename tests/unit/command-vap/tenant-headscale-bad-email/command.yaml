@@ -2,15 +2,15 @@ apiVersion: v1
 data:
   capacity: 2Gi
   headscale.acme.email: not-an-email
-  owner: https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#operator
-  owner-hash: 027164b38d531173
-  tenant: 8f6fc2b2f4
+  owner: https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#sysadmin
+  owner-hash: 849670e33d33d02e
+  tenant: b882bba5a1
 kind: ConfigMap
 metadata:
   labels:
     app.kubernetes.io/part-of: sycophant
     sycophant.md/command: 'true'
-  name: provision-tenant-8f6fc2b2f4
+  name: provision-tenant-b882bba5a1
   annotations:
     sycophant.md/target: acme
   namespace: sycophant-system

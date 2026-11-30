@@ -1,11 +1,3 @@
-{{/*
-Post-install/upgrade Job that holds the tenant release's install or upgrade
-until every `app.kubernetes.io/part-of=sycophant` Deployment in the namespace
-reaches `Available` (on a fresh install, relay-controller). Avoids
-cluster-scoped RBAC.
-All four resources share helm hook-weight 5. Weight > 0 ensures the Job
-runs after default-weight-0 chart resources (the workloads themselves).
-*/}}
 ---
 apiVersion: v1
 kind: ServiceAccount

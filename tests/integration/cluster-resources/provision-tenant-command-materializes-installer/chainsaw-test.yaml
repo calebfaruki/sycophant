@@ -3,7 +3,6 @@ kind: Test
 metadata:
   name: provision-tenant-command-materializes-installer
 spec:
-  # A real install, so it runs alone.
   concurrent: false
   timeouts:
     assert: 120s
@@ -57,9 +56,8 @@ spec:
                 value: ($token)
             content: |
               . ../../../self-service/lib.sh
-              OWNER=$(user operator)
+              OWNER=$(user sysadmin)
               T=$(tenant_hash "$OWNER" "$TOKEN")
-              # With self-service on, a sender other than the operator needs an entitlement record.
               if [ "$(helm get values sycophant -n sycophant-system --all -o json | jq -r '.selfService.enabled')" = true ]; then
                 kubectl create configmap "$T" -n sycophant-entitlements --from-literal=owner="$OWNER" >/dev/null
               fi
@@ -92,7 +90,7 @@ spec:
                 value: ($token)
             content: |
               . ../../../self-service/lib.sh
-              T=$(tenant_hash "$(user operator)" "$TOKEN")
+              T=$(tenant_hash "$(user sysadmin)" "$TOKEN")
               NAME=$(kubectl get rolebinding -n "tenant-$T" -l app.kubernetes.io/component=provision-tenant \
                 -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
               if [ -n "$NAME" ]; then

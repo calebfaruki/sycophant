@@ -21,16 +21,8 @@ use toolset_proto::{
     TurnComplete, TurnError, TurnEvent, TurnWarning,
 };
 
-/// Bound on a served call's outbound event channel, matching the harness's
-/// inbound bound.
 const EVENT_CHANNEL_CAPACITY: usize = 64;
 
-/// The gRPC server the harness dials for a model call. It holds no client that
-/// dials out to the harness: who may connect is enforced by network policy, so
-/// `Run` authenticates structurally. Each `Run` carries one turn — the
-/// assignment first, then the pod streams model events back and observes an
-/// optional cancel — and runs the model call through the provider built at
-/// construction.
 pub struct InferenceJobService {
     provider: Arc<dyn LlmProvider>,
     config: Arc<ProviderConfig>,
@@ -48,18 +40,11 @@ impl InferenceJobService {
         }
     }
 
-    /// A handle main waits on to shut the server down once its single call
-    /// finishes, or after the idle window with no call in flight.
     pub fn shutdown_watcher(&self) -> ShutdownWatcher {
         ShutdownWatcher::new(self.activity.clone())
     }
 }
 
-/// Redact every known secret value from an outbound `TurnEvent` before it
-/// leaves the pod. The pod mounts the provider credential, so a provider error
-/// that echoes the key, or a content delta the model was injected into emitting
-/// its own key, must not put the credential plaintext on the wire to the
-/// harness. Mirrors the tool job's per-frame scrub of its `ToolResultFrame`s.
 fn scrub_turn_event(event: TurnEvent, scrub: &ScrubSet) -> TurnEvent {
     let scrubbed = event.event.map(|e| match e {
         turn_event::Event::ContentDelta(d) => turn_event::Event::ContentDelta(ContentDelta {
@@ -87,9 +72,6 @@ fn scrub_turn_event(event: TurnEvent, scrub: &ScrubSet) -> TurnEvent {
     TurnEvent { event: scrubbed }
 }
 
-/// Redact every text block and tool-call field of an authoritative
-/// `TurnComplete`, so the assembled result the harness reads carries no secret
-/// the model echoed into its content or a tool-call argument.
 fn scrub_turn_complete(mut complete: TurnComplete, scrub: &ScrubSet) -> TurnComplete {
     for block in &mut complete.content {
         match block.block.as_mut() {
@@ -106,11 +88,6 @@ fn scrub_turn_complete(mut complete: TurnComplete, scrub: &ScrubSet) -> TurnComp
     complete
 }
 
-/// Open the provider call for one assignment and drain it onto `tx` as
-/// `TurnEvent` frames: forward each delta, assemble the authoritative
-/// `TurnComplete` on the provider's terminal `Done`, and surface an open-time or
-/// mid-stream error as a single `TurnError`. A fired `cancel` (a cancel pushed on
-/// the same held stream) drops the provider stream and ends without a terminal.
 async fn run_model_call(
     provider: Arc<dyn LlmProvider>,
     config: Arc<ProviderConfig>,
@@ -145,8 +122,6 @@ async fn run_model_call(
     loop {
         tokio::select! {
             biased;
-            // Cancel wins: return WITHOUT assembling or sending a Complete.
-            // Returning drops `stream`, which abandons the provider call.
             _ = cancel.cancelled() => return,
             maybe = stream.next() => match maybe {
                 Some(Ok(event)) => {
@@ -203,8 +178,6 @@ impl InferenceJob for InferenceJobService {
     ) -> Result<Response<Self::RunStream>, Status> {
         let mut inbound = request.into_inner();
 
-        // The assignment is the first message on the stream. A pod that called
-        // the model before reading it would run the wrong turn.
         let first = inbound
             .next()
             .await
@@ -221,9 +194,6 @@ impl InferenceJob for InferenceJobService {
             }
         };
 
-        // A cancel on the request half fires the local token, so the in-flight
-        // model call is abandoned on the same held connection — no pod-initiated
-        // call.
         let cancel = CancellationToken::new();
         let watch = cancel.clone();
         tokio::spawn(async move {

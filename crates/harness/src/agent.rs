@@ -9,47 +9,29 @@ use crate::runtime_tools::DispatchAbort;
 use crate::tool_router::ToolDispatcher;
 use crate::turn;
 
-/// Per-call context for one `llm_loop` run.
 pub(crate) struct LoopMode {
     pub has_client: bool,
-    /// The relay-minted id of the user message this turn answers. Stamped on
-    /// every `StreamItem` the turn emits.
     pub message_id: String,
-    /// Max silence between inference-job events before the turn is failed as
-    /// wedged (vs awaited forever).
     pub idle_gap: std::time::Duration,
-    /// Fires on a client `CancelTurn`; the loop abandons the in-flight stream
-    /// and returns `LoopError::Cancelled`.
     pub cancel: tokio_util::sync::CancellationToken,
-    /// A sub-agent's messages, folded in before each next model request.
     pub inbox: Inbox,
 }
 
-/// Why the loop stopped without natural completion.
 #[derive(Debug)]
 pub(crate) enum LoopHalt {
-    IterationLimit {
-        limit: u32,
-    },
-    /// Provider hit the per-response token cap mid-turn. Carries the partial
-    /// assistant text so callers can surface it rather than drop.
+    IterationLimit { limit: u32 },
     MaxTokens(String),
     UnknownStop(StopReason),
 }
 
-/// All non-Ok exits from `llm_loop`. `Halt(_)` is "loop stopped before natural
-/// completion".
 #[derive(Debug)]
 pub(crate) enum LoopError {
     Halt(LoopHalt),
     Inference(String),
     StreamEnded(String),
-    /// Client-initiated local stop: the turn's cancellation token fired and
-    /// the in-flight stream was abandoned. Terminal, but not an error.
     Cancelled,
 }
 
-/// Assistant proto message for the result of one upstream turn.
 fn assistant_message(result: &turn::TurnResult) -> Message {
     Message {
         role: "assistant".into(),
@@ -60,9 +42,6 @@ fn assistant_message(result: &turn::TurnResult) -> Message {
     }
 }
 
-/// Persist an assistant turn to the conversation log. A persist failure is
-/// logged, not fatal — an empty assistant turn (no content blocks, no tool
-/// calls) is legitimately rejected by the log and simply not stored.
 async fn persist_assistant(
     log: &RwLock<ConversationLog>,
     msg: &Message,
@@ -78,12 +57,6 @@ async fn persist_assistant(
     }
 }
 
-/// Drive the agent's LLM conversation through tool-use cycles until
-/// it ends. The harness assembles the full message history locally and
-/// resends it on every turn (providers are stateless), persisting each
-/// assistant turn and tool result to `log` as it goes. `initial_request`
-/// already carries the assembled history (incl. the just-appended user
-/// message) in its `messages`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn llm_loop(
     max_iterations: u32,
@@ -99,13 +72,8 @@ pub(crate) async fn llm_loop(
     let cancel = mode.cancel;
     let has_client = mode.has_client;
     let inbox = mode.inbox;
-    // Streamed-item bookkeeping spans every continuation turn in this loop so
-    // item ids stay stable.
     let mut emit = turn::EmitState::new(mode.message_id);
 
-    // Running provider context. Seeded with the assembled history; every
-    // assistant turn and tool result is appended here (for the next
-    // request) AND to the persistent log (for restart continuity).
     let mut request = initial_request;
 
     let mut stream = {
@@ -128,8 +96,6 @@ pub(crate) async fn llm_loop(
 
         tracing::info!(stop_reason = ?result.stop_reason, "model responded");
 
-        // ToolUse with no tool calls ends the turn as EndTurn does, rather
-        // than burning iterations on retries.
         let text_only = match result.stop_reason {
             StopReason::EndTurn | StopReason::MaxTokens => true,
             StopReason::ToolUse => result.tool_calls.is_empty(),
@@ -147,9 +113,6 @@ pub(crate) async fn llm_loop(
             }
         }
 
-        // Persist the assistant turn before any tool result so the log (and
-        // resent history) stays provider-valid: every tool result is
-        // preceded by its assistant tool_use.
         let assistant = assistant_message(&result);
         persist_assistant(log, &assistant, &attribution).await;
         request.messages.push(assistant);
@@ -168,14 +131,6 @@ pub(crate) async fn llm_loop(
                         };
                         (resp.content, outcome)
                     }
-                    // A cancelled tool call is terminal: hard-exit the whole
-                    // turn as Cancelled. It must not fold partial output into
-                    // an is_error tool result. But the assistant tool_use was
-                    // just persisted, so first give it and every later call of
-                    // the message a synthetic matching tool result — an error
-                    // carrying only a cancellation marker, no partial output —
-                    // keeping the resent history provider-valid (every
-                    // tool_use has a paired result).
                     Err(DispatchAbort::Cancelled) => {
                         let closed = log
                             .write()
@@ -234,8 +189,6 @@ pub(crate) async fn llm_loop(
     }
 }
 
-/// Append each message in `inbox` as a user entry to `log` and `request`.
-/// Returns whether there were any.
 async fn fold_inbox(
     inbox: &Inbox,
     log: &RwLock<ConversationLog>,
@@ -275,7 +228,6 @@ mod tests {
         RwLock::new(crate::test_doubles::throwaway_log())
     }
 
-    /// The item id and outcome of a stop frame.
     fn stop_outcome(item: &StreamItem) -> Option<(String, i32)> {
         match &item.phase {
             Some(proto_common::stream_item::Phase::Stop(stop)) => {
@@ -285,7 +237,6 @@ mod tests {
         }
     }
 
-    /// Run `llm_loop` with a throwaway log and a `NullSink`.
     async fn run_loop(
         max: u32,
         tb: &mut dyn InferenceRpc,
@@ -310,7 +261,6 @@ mod tests {
 
     struct FakeRouter {
         responses: std::sync::Mutex<VecDeque<Result<CallToolResponse, String>>>,
-        /// The last call's tool name and whether a client was connected.
         last_call: std::sync::Mutex<Option<(String, bool)>>,
     }
 
@@ -373,13 +323,11 @@ mod tests {
 
     const M: &str = "Also include the word tulip in your reply.";
 
-    /// `role: text` for each message.
     fn lines(messages: &[Message]) -> Vec<String> {
         let line = |m: &Message| format!("{}: {}", m.role, content_text(&m.content));
         messages.iter().map(line).collect()
     }
 
-    /// Returns `result` for every call, and `M` reaches the inbox meanwhile.
     struct MessagingRouter(Inbox);
 
     #[async_trait::async_trait]
@@ -400,7 +348,6 @@ mod tests {
         }
     }
 
-    /// Scripted turns where `M` reaches the inbox while the first reply streams.
     struct MessageDuringFirstReply(ScriptedTurns, Inbox);
 
     #[async_trait::async_trait]
@@ -416,7 +363,6 @@ mod tests {
         }
     }
 
-    /// Run `llm_loop` with `inbox`. Returns its result and the log's lines.
     async fn run_with_inbox(
         tb: &mut dyn InferenceRpc,
         router: &dyn ToolDispatcher,
@@ -462,7 +408,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_message_during_the_last_model_reply_gets_another_request_before_the_answer() {
-        // One row per arm that returns text.
         for stop in [
             StopReason::EndTurn,
             StopReason::MaxTokens,
@@ -605,9 +550,6 @@ mod tests {
         }));
         let result = run_loop(10, &mut tb, &router, user_request(None), mode(false)).await;
         assert!(result.is_ok());
-        // Full assembled history resent on the continuation: original user
-        // turn, the assistant tool_use turn, then the tool result carrying
-        // is_error. The error flag must survive onto the tool result.
         let reqs = tb.requests();
         let tool_result = reqs[1]
             .messages
@@ -617,9 +559,6 @@ mod tests {
         assert_eq!(tool_result.is_error, Some(true));
     }
 
-    // A tool answer of mixed parts (an image followed by a text caption) must
-    // fold into the resent conversation history with BOTH parts intact, image
-    // first.
     #[tokio::test]
     async fn tool_answer_content_parts_fold_into_conversation_unconverted() {
         let png: Vec<u8> = vec![0x89, 0x50, 0x4e, 0x47, 7, 7, 7];
@@ -635,8 +574,6 @@ mod tests {
         let result = run_loop(10, &mut tb, &router, user_request(None), mode(false)).await;
         assert!(result.is_ok());
 
-        // The tool result resent on the continuation carries both parts,
-        // image first, unchanged.
         let reqs = tb.requests();
         let tool_result = reqs[1]
             .messages
@@ -657,8 +594,6 @@ mod tests {
         }
     }
 
-    // Providers are stateless, so continuation k resends every tool result
-    // folded so far, not only the latest one.
     #[tokio::test]
     async fn each_continuation_resends_every_earlier_tool_result() {
         const N: usize = 3;
@@ -667,7 +602,6 @@ mod tests {
             messages.iter().filter(|m| m.role == "tool").count()
         }
 
-        // N turns that each call `preview` once, then a final EndTurn.
         let mut turns: Vec<Vec<TurnEvent>> = (0..N)
             .map(|i| {
                 let id = format!("tc{i}");
@@ -733,8 +667,6 @@ mod tests {
         let router = FakeRouter::empty().with_response(Err("toolset down".into()));
         let result = run_loop(10, &mut tb, &router, user_request(None), mode(false)).await;
         assert!(result.is_ok());
-        // A router Err folds into an is_error tool result on the resent
-        // history, not a loop failure.
         let reqs = tb.requests();
         let tool_result = reqs[1]
             .messages
@@ -746,9 +678,6 @@ mod tests {
         assert_eq!(text, "tool call error: toolset down");
     }
 
-    // Each call's outcome is streamed on its tool item as the call ends: a
-    // clean result is Done, an is_error result and a router error are Failed.
-    // All three arrive before the next model reply starts streaming.
     #[tokio::test]
     async fn each_tool_calls_outcome_is_saved_and_streamed_on_its_item_before_the_next_reply() {
         let mut tb = ScriptedTurns::new(vec![
@@ -831,7 +760,6 @@ mod tests {
         );
     }
 
-    /// EndTurn ends the loop after one model call.
     #[tokio::test]
     async fn endturn_returns_text_in_one_turn() {
         let mut tb = ScriptedTurns::new(vec![complete_turn(StopReason::EndTurn, "hi", &[])]);
@@ -845,9 +773,6 @@ mod tests {
         );
     }
 
-    /// ToolUse with empty tool_calls is functionally an EndTurn — the
-    /// model produced text but dispatched no tool. Surface the text in
-    /// one upstream call rather than retrying.
     #[tokio::test]
     async fn tool_use_empty_calls_returns_text_in_one_turn() {
         let mut tb =
@@ -858,7 +783,6 @@ mod tests {
         assert_eq!(tb.requests().len(), 1);
     }
 
-    /// A router whose every call is cancelled.
     struct CancellingRouter;
 
     #[async_trait::async_trait]
@@ -877,15 +801,8 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_tool_call_terminates_loop_without_continuing() {
-        // The model asks for a tool call; the router reports the call was
-        // cancelled. The loop must return LoopError::Cancelled
-        // (terminal, mapped downstream to TurnState::Cancelled) and must NOT
-        // issue a continuation turn.
         let mut tb = ScriptedTurns::new(vec![
             complete_turn(StopReason::ToolUse, "", &[("tc1", "ShowKernel", "{}")]),
-            // A second scripted turn is available ONLY so the forbidden
-            // continue-the-loop path has somewhere to go. A correct cancel
-            // exit never consumes it.
             complete_turn(StopReason::EndTurn, "resumed", &[]),
         ]);
         let result = run_loop(
@@ -901,8 +818,6 @@ mod tests {
             matches!(result, Err(LoopError::Cancelled)),
             "a cancelled tool call must drive the turn to Cancelled, got {result:?}"
         );
-        // No continuation turn was dispatched: exactly the initial turn was
-        // sent upstream.
         assert_eq!(
             tb.requests().len(),
             1,
@@ -910,9 +825,6 @@ mod tests {
         );
     }
 
-    // The model asks for two calls in one message and the turn is cancelled
-    // during the first. Both calls still end in the log, each with exactly one
-    // entry: the cancelled one and the one that never started.
     #[tokio::test]
     async fn cancelling_the_first_of_two_calls_gives_each_call_exactly_one_end_entry() {
         let mut tb = ScriptedTurns::new(vec![complete_turn(
@@ -953,12 +865,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_fired_cancel_ends_the_loop_cancelled_with_no_second_model_call() {
-        // A turn whose token has fired ends Cancelled and makes no second model
-        // call.
         let mut tb = ScriptedTurns::new(vec![vec![]]);
         let router = FakeRouter::empty();
         let cancel = tokio_util::sync::CancellationToken::new();
-        cancel.cancel(); // fired before the loop consumes the model call
+        cancel.cancel();
 
         let result = run_loop(
             10,
@@ -983,14 +893,6 @@ mod tests {
         );
     }
 
-    // The turn is cancelled during the first of two calls, after their assistant
-    // `tool_use` was recorded. Each call, the cancelled one and the one that never
-    // ran, gets a matching tool result written, so the conversation history stays
-    // valid for the next turn. Each result is an error carrying only a
-    // cancellation marker. Output already streamed to the user is not retracted,
-    // and the only new frames are each call's Canceled stop.
-    //
-    // Each result's `tool_call_id` is what pairs it to its dangling `tool_use`.
     #[tokio::test]
     async fn cancelled_tool_calls_log_cancelled_errors_and_stream_only_their_stops() {
         let mut sink = CapturingSink(Vec::new());

@@ -124,7 +124,6 @@ jobs:
           files: artifacts/*
           generate_release_notes: true
 
-  # The toolset base image must be pushed before anything builds FROM it.
   publish-base:
     needs: [build-k8s]
     runs-on: ubuntu-latest

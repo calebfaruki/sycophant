@@ -1,7 +1,3 @@
-//! Generate `BUILTIN_NAMES` from the stdlib toolset's flat tool declarations
-//! (`images/toolset/tools.yaml`) so the runtime's builtin set and the image's
-//! tool label cannot drift. The generated slice is `include!`d by `stdlib.rs`.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 

@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Offline: renders the cluster chart with its CRDs and checks it ships no
-# Kyverno, so `helm uninstall sycophant` leaves Kyverno, its CRDs and every
-# user-written policy in place. No cluster.
-#
-#   bash tests/unit/cluster-chart/acceptance.sh
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -18,8 +13,6 @@ if [ "$(cat "$WORK/cluster.rc")" -ne 0 ]; then
   exit 1
 fi
 
-# kyverno_parts: prints every rendered Deployment, StatefulSet, DaemonSet,
-# webhook and Kyverno CRD.
 kyverno_parts() {
   python3 - "$WORK/cluster.yaml" <<'PY'
 import sys, yaml

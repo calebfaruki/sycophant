@@ -1,7 +1,3 @@
-//! Helpers shared by the toolset-runtime integration tests.
-
-/// Whether `pid` is a live process. A zombie has stopped working and counts as
-/// gone.
 pub(crate) fn alive(pid: &str) -> bool {
     let out = std::process::Command::new("ps")
         .args(["-o", "stat=", "-p", pid])
@@ -12,7 +8,6 @@ pub(crate) fn alive(pid: &str) -> bool {
     out.status.success() && !stat.is_empty() && !stat.starts_with('Z')
 }
 
-/// Kills the process left behind if the test fails.
 pub(crate) struct KillOnDrop(pub(crate) String);
 
 impl Drop for KillOnDrop {

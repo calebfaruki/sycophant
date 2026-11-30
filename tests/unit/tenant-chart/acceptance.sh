@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Offline: renders the tenant charts, the object store and the cluster chart,
-# and checks what each one emits. No cluster.
-#
-#   bash tests/unit/tenant-chart/acceptance.sh
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,8 +17,6 @@ CHANNEL='{"loginServer":"http://headscale:8080"}'
 SUBJECT="https://issuer.example#alice"
 HASH="$(printf '%s' "$SUBJECT" | openssl dgst -sha256 | awk '{print $NF}' |
   cut -c1-10)"
-# Offline there is no cluster, so a listed agent never exists: the user
-# chart must refuse it. The positive shape is rendered with no agents.
 USER_COMMAND="$(printf \
   '{"user":"%s","handle.slack":"U12345","display-name":"Alice Liddell"}' \
   "$SUBJECT")"
@@ -79,13 +73,10 @@ for m in override:'{"server.weightsPath":"/opt/m.gguf","server.contextBudget":"8
 done
 # editorconfig-checker-enable
 
-# The channel the walkthrough runs, and the cluster chart whose rules fence it.
 render channel-tailnet channel --set name=tailnet --set-json "command=$CHANNEL"
 capture cluster helm template c "$ROOT/charts/sycophant-cluster" -n kyverno \
   --api-versions policies.kyverno.io/v1/ValidatingPolicy
 
-# The pod-hardening VAP against the tailnet channel pod: once as rendered, and
-# once with its runtimeClassName removed.
 python3 - "$WORK" <<'PY'
 import os, sys, yaml
 work = sys.argv[1]
@@ -647,10 +638,6 @@ check(
     "toolset with domains",
     "agent", command_toolset_objects)
 
-# The init container calls the harness image's /bin/rclone with no shell. It
-# syncs the folder keyed by the agent service account's token subject, and the
-# source ends with "/" so rclone lists the folder rather than HEADing a bare
-# key the read grant denies.
 def command_instructions_sync(docs):
     spec = pod(get(docs, "Deployment", "ag-one"))["spec"]
     img = next(c["image"] for c in spec["containers"] if c["name"] == "harness")
@@ -1159,9 +1146,6 @@ check(
     "a sub-agent's harness egress reaches no relay and resolves no relay name",
     "subagent", subagent_no_relay)
 
-# Every Role bound to relay-controller, in the tenant and channel charts: the
-# identity table (ConfigMaps) is read-only, and no
-# workload or Secret is reachable.
 def relay_roles(docs):
     names = [
         rb["roleRef"]["name"] for rb in docs if rb["kind"] == "RoleBinding"
@@ -1211,9 +1195,6 @@ def install_wait_egress(docs):
 check("install-wait reaches only the apiserver on 6443", "bare",
       install_wait_egress)
 
-# Cilium unions same-port L7 DNS rules across policies on a pod: one L4-only
-# kube-dns rule reopens DNS tunnelling for every sibling policy of the
-# agent and model pods.
 def kube_dns_l7(_):
     outs = [o[:-5] for o in sorted(os.listdir(work)) if o.endswith(".yaml")
             and o.startswith(("agent", "agbase", "local", "remote"))]
@@ -1378,8 +1359,6 @@ def store_ingress(docs):
                       "operator": "Exists"}]], sort_keys=True), [8333]
     )
     filer = [r for r in rules if ports(r) == {8888}]
-    # A fromEndpoints selector with no namespace label
-    # matches the policy's own namespace.
     filer_from = sorted((
         (fe.get("matchLabels") or {})
         .get("app.kubernetes.io/component"),
@@ -1589,8 +1568,6 @@ def channel_identity_secret(_):
 check("the channel identity Secret is tailnet-identity in all five places",
       None, channel_identity_secret)
 
-# The dispatch checks the parent's token against HARNESS_DISPATCH_AUDIENCE, so
-# the token the agent's harness mounts must be minted for that audience.
 def dispatch_token_audience(docs):
     src = open(os.path.join(root, "crates/shared/src/auth.rs")).read()
     want = re.search(r'HARNESS_DISPATCH_AUDIENCE: &str = "([^"]*)"', src)[1]

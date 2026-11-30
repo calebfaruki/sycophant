@@ -1,14 +1,3 @@
-//! Byte-substring scrubber for known secret values.
-//!
-//! Each component that holds a secret (toolset-runtime for toolset
-//! credentials, inference-runtime for LLM provider keys) builds a
-//! `ScrubSet` from a JSON registry of secrets read from a named env
-//! var. The set replaces every literal occurrence of the secret value
-//! (plus base64- and url-encoded variants) with `[REDACTED:<name>]` in
-//! any string passing through `apply`. The replacement happens on every
-//! outbound channel from the holder: toolset tool output, gRPC chunks,
-//! and tracing log lines.
-
 use base64::Engine;
 use serde::Deserialize;
 
@@ -24,10 +13,6 @@ pub struct ScrubSet {
 }
 
 impl ScrubSet {
-    /// Build a `ScrubSet` from a JSON registry in the named env var.
-    /// The JSON is a list of `{name, env|file}` entries; the actual
-    /// secret value is loaded from the referenced env var or file.
-    /// An empty or missing env var produces an empty (no-op) set.
     pub fn from_env_var(env_var_name: &str) -> Self {
         let empty = Self {
             replacements: vec![],
@@ -62,8 +47,6 @@ impl ScrubSet {
         Self::from_secrets(&secrets)
     }
 
-    /// Build a `ScrubSet` from `(name, value)` pairs already in hand. Each
-    /// value is trimmed; an empty value is skipped.
     pub fn from_secrets(secrets: &[(&str, &str)]) -> Self {
         let mut replacements = Vec::new();
 

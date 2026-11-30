@@ -1,7 +1,3 @@
-//! The agent's side of its sub-agents: start each sub-agent's harness as a
-//! Job, attach to it, carry its approval requests to the agent's relay and
-//! queue its final answer.
-
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
@@ -34,30 +30,20 @@ use crate::tool_router::RelaySeam;
 
 pub(crate) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
-/// Creates one Job in the agent's namespace.
 pub(crate) type JobSeam = Arc<dyn Fn(Job) -> BoxFuture<Result<(), String>> + Send + Sync>;
 
-/// Lists the paths of the sub-agents' harnesses that are ready.
 pub(crate) type ListSeam = Arc<dyn Fn() -> BoxFuture<Result<Vec<String>, String>> + Send + Sync>;
 
-/// The URI an attach to `<sub>/<id>` dials.
 pub(crate) type EndpointSeam = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
-/// How long an attach keeps retrying while the sub-agent's harness starts,
-/// its instructions sync included.
 pub(crate) const ATTACH_WINDOW: Duration = Duration::from_secs(120);
 const ATTACH_BACKOFF: Duration = Duration::from_secs(1);
 
-/// Why a sub-agent finished when its attach ended with no error.
 const ATTACH_ENDED: &str = "the sub-agent's harness ended its attach";
-/// Why a sub-agent finished when no attach got through.
 const NEVER_STARTED: &str = "never started";
 
-/// The JSON-RPC internal error code an approval request gets when the agent's
-/// relay cannot be reached.
 const INTERNAL_ERROR: i32 = -32603;
 
-/// The requests a sub-agent may send through the agent's relay.
 const ALLOWED_METHODS: [&str; 3] = [
     crate::tool_approval::METHOD,
     crate::channel_stream_tools::REQUEST_USER_INPUT,
@@ -67,12 +53,8 @@ const ALLOWED_METHODS: [&str; 3] = [
 pub(crate) struct HubConfig {
     pub(crate) agent: String,
     pub(crate) namespace: String,
-    /// The harness image every sub-agent's harness runs.
     pub(crate) image: String,
-    /// The conversation volume's root. Each sub-agent's folder is
-    /// `<root>/<sub>/<id>`.
     pub(crate) root: PathBuf,
-    /// The token file each attach presents.
     pub(crate) token_path: PathBuf,
     pub(crate) endpoint: EndpointSeam,
     pub(crate) attach_window: Duration,
@@ -84,9 +66,7 @@ pub(crate) struct DispatchHub {
     list: ListSeam,
     relay: RelaySeam,
     agent_state: Arc<AgentState>,
-    /// Each open attach's sender, by path, until its final answer.
     attached: std::sync::Mutex<HashMap<String, mpsc::Sender<ParentFrame>>>,
-    /// The paths sent a stop.
     stopped: std::sync::Mutex<HashSet<String>>,
 }
 
@@ -97,8 +77,6 @@ fn finished(path: String, outcome: Outcome) -> SubAgentEvent {
     })
 }
 
-/// One open attach: the frames sent to the sub-agent's harness and the ones it
-/// sends back.
 type Attached = (mpsc::Sender<ParentFrame>, Streaming<DispatchFrame>);
 
 impl DispatchHub {
@@ -120,10 +98,6 @@ impl DispatchHub {
         }
     }
 
-    /// Start `sub_agent` with `mandate`: make its Job and its folder, then
-    /// attach to it in the background. Returns its path, `<sub>/<id>`, at
-    /// once. Admission refuses a Job for a name that is not this agent's
-    /// sub-agent, so the folder is made only after the Job is admitted.
     pub(crate) async fn start(
         self: &Arc<Self>,
         sub_agent: &str,
@@ -146,8 +120,6 @@ impl DispatchHub {
         Ok(path)
     }
 
-    /// Attach to the sub-agent's harness at `path` until its final answer is
-    /// queued and taken.
     pub(crate) fn attach(self: &Arc<Self>, path: String) -> JoinHandle<()> {
         let hub = self.clone();
         tokio::spawn(async move {
@@ -171,10 +143,6 @@ impl DispatchHub {
         })
     }
 
-    /// After the agent's harness restarts: list the ready sub-agents' harnesses,
-    /// note them in the conversation and attach to each. Each attach is open
-    /// when this returns, unless its first try failed and it retries in the
-    /// background.
     pub(crate) async fn restart(self: &Arc<Self>) -> Result<(), String> {
         let paths = (self.list)().await?;
         self.agent_state.note_restart(&paths).await?;
@@ -214,11 +182,6 @@ impl DispatchHub {
             .map_err(|_| "timed out".to_string())?
     }
 
-    /// Carry the sub-agent's requests to the agent's relay until its final
-    /// answer or failure comes. Queue it under `path`, then say it is taken.
-    /// A stop asked for before the attach opened is sent once it opens.
-    /// An attach that closes first sends stopped if the sub-agent was
-    /// stopped, and otherwise finished with why it closed.
     async fn serve(&self, path: &str, (tx, mut frames): Attached) {
         let stop_now = {
             let mut attached = self.attached.lock().unwrap();
@@ -257,8 +220,6 @@ impl DispatchHub {
                 break ATTACH_ENDED.to_string();
             }
             if taken {
-                // Hold the attach until the sub-agent's harness exits, so
-                // `answer_taken` is not cut off.
                 while let Ok(Some(_)) = frames.message().await {}
                 return;
             }
@@ -274,8 +235,6 @@ impl DispatchHub {
         self.send_event(event).await;
     }
 
-    /// Queue `text` under `path`, from the sub-agent, and send finished with
-    /// `outcome`.
     async fn finish(&self, path: &str, text: String, outcome: Outcome) {
         self.attached.lock().unwrap().remove(path);
         self.agent_state
@@ -296,9 +255,6 @@ impl DispatchHub {
         }
     }
 
-    /// Send one of the sub-agent's requests through the agent's relay, under
-    /// the sub-agent's own path, and return the outcome unchanged. Only an
-    /// approval and the two requests to the user are sent.
     async fn ask(
         &self,
         path: &str,
@@ -345,7 +301,6 @@ impl DispatchHub {
         Sender::parent_agent(self.config.agent.clone())
     }
 
-    /// Send `text` from `sender` to the sub-agent at `path` over its attach.
     pub(crate) async fn message(
         &self,
         path: &str,
@@ -359,7 +314,6 @@ impl DispatchHub {
         self.send(path, parent_frame::Frame::Message(message)).await
     }
 
-    /// Stop the sub-agent at `path` over its attach.
     pub(crate) async fn stop(&self, path: &str) -> Result<(), String> {
         let gone = || format!("no live sub-agent at {path}");
         let (tx, fresh) = {
@@ -379,8 +333,6 @@ impl DispatchHub {
         Ok(())
     }
 
-    /// Stop the sub-agent at `path` now if its attach is open, else as soon
-    /// as it opens.
     pub(crate) async fn stop_once_attached(&self, path: &str) {
         {
             let attached = self.attached.lock().unwrap();
@@ -401,13 +353,10 @@ impl DispatchHub {
         }
     }
 
-    /// The paths of the sub-agents' harnesses that are ready.
     pub(crate) async fn list(&self) -> Result<Vec<String>, String> {
         (self.list)().await
     }
 
-    /// The entries of the `conversation.log` in the sub-agent folder at
-    /// `path`, `<sub-agent>/<id>`. Only reads.
     pub(crate) async fn read_log(&self, path: &str) -> Result<Vec<EntrySnapshot>, String> {
         let valid = path.split_once('/').is_some_and(|(sub, id)| {
             let label = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
@@ -434,7 +383,6 @@ impl DispatchHub {
     }
 }
 
-/// Jobs created through the kube API in `namespace`.
 pub(crate) fn kube_jobs(client: kube::Client, namespace: String) -> JobSeam {
     Arc::new(move |job| {
         let (client, namespace) = (client.clone(), namespace.clone());
@@ -447,8 +395,6 @@ pub(crate) fn kube_jobs(client: kube::Client, namespace: String) -> JobSeam {
     })
 }
 
-/// `<sub>-<id>.ag-<agent>-dispatch.<ns>.svc.cluster.local:9092` for path
-/// `<sub>/<id>`.
 pub(crate) fn cluster_endpoint(agent: String, namespace: String) -> EndpointSeam {
     Arc::new(move |path| {
         let host = path.replacen('/', "-", 1);
@@ -457,8 +403,6 @@ pub(crate) fn cluster_endpoint(agent: String, namespace: String) -> EndpointSeam
     })
 }
 
-/// One SRV query on the agent's headless Service. It lists ready pods only, and
-/// each pod's hostname `<sub>-<id>` reads back as path `<sub>/<id>`.
 pub(crate) fn srv_list(agent: String, namespace: String) -> ListSeam {
     Arc::new(move || {
         let name = format!("_dispatch._tcp.ag-{agent}-dispatch.{namespace}.svc.cluster.local.");
@@ -502,11 +446,8 @@ pub(crate) mod test_support {
 
     pub(crate) const AGENT: &str = "one";
     const NAMESPACE: &str = "tenant-a";
-    /// Agent `one`'s harness, `ag-one` in namespace `tenant-a`.
     pub(crate) const PARENT_TOKEN: &str = "tok-system:serviceaccount:tenant-a:ag-one";
 
-    /// TokenReview stand-in: token `tok-<username>` authenticates as
-    /// `<username>`.
     struct UserTokens;
 
     #[async_trait::async_trait]
@@ -519,18 +460,14 @@ pub(crate) mod test_support {
         }
     }
 
-    /// The sub-agent's side, admitting only agent `one`'s harness.
     pub(crate) fn sub_agent_link() -> ParentLink {
         sub_agent_link_with(Inbox::default())
     }
 
-    /// [`sub_agent_link`], its messages landing in `inbox`.
     pub(crate) fn sub_agent_link_with(inbox: Inbox) -> ParentLink {
         ParentLink::new(AGENT, NAMESPACE, Arc::new(UserTokens), inbox)
     }
 
-    /// What lands in `inbox` within 5s, each with its sender: empty if
-    /// nothing does.
     pub(crate) async fn landed_from(inbox: &Inbox) -> Vec<(Sender, String)> {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -550,7 +487,6 @@ pub(crate) mod test_support {
             .collect()
     }
 
-    /// Wait until the hub's attach to `path` is open.
     pub(crate) async fn attached(h: &TestHub, path: &str) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !h.hub.attached.lock().unwrap().contains_key(path) {
@@ -559,7 +495,6 @@ pub(crate) mod test_support {
         }
     }
 
-    /// Serve `link` on an ephemeral port and return its URI.
     pub(crate) fn serve(link: ParentLink) -> String {
         let incoming = TcpIncoming::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let addr = incoming.local_addr().unwrap();
@@ -571,8 +506,6 @@ pub(crate) mod test_support {
         format!("http://{addr}")
     }
 
-    /// A URI that accepts the connection and never answers, so no attach
-    /// gets through.
     pub(crate) fn silent_endpoint() -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -580,14 +513,12 @@ pub(crate) mod test_support {
         format!("http://{addr}")
     }
 
-    /// An attach to a path not in `uris` dials `fallback`.
     pub(crate) fn endpoints(uris: Vec<(&str, String)>, fallback: String) -> EndpointSeam {
         let uris: HashMap<String, String> =
             uris.into_iter().map(|(p, u)| (p.to_string(), u)).collect();
         Arc::new(move |path| uris.get(path).cloned().unwrap_or(fallback.clone()))
     }
 
-    /// One attach: what the parent sends, and what the sub-agent sends back.
     pub(crate) struct ParentAttach {
         pub(crate) tx: mpsc::Sender<ParentFrame>,
         pub(crate) frames: Streaming<DispatchFrame>,
@@ -605,7 +536,6 @@ pub(crate) mod test_support {
         }
     }
 
-    /// Attach to `uri` with `Bearer <token>`, or with no token.
     pub(crate) async fn attach_as(uri: &str, token: Option<&str>) -> Result<ParentAttach, Status> {
         let mut client = DispatchLinkClient::connect(uri.to_string())
             .await
@@ -628,10 +558,6 @@ pub(crate) mod test_support {
         pub(crate) agent_state: Arc<AgentState>,
     }
 
-    /// Agent `one`'s hub. Admission admits only sub-agent `sub`'s Jobs,
-    /// which are recorded. `listed` is what a restart finds ready. An attach
-    /// stops retrying after 100ms. The volume root sits in a folder of its
-    /// own, so a path that climbs out of it reaches only this test's files.
     pub(crate) fn test_hub(
         endpoint: EndpointSeam,
         relay: ScriptedRelay,
@@ -684,7 +610,6 @@ pub(crate) mod test_support {
         }
     }
 
-    /// The queued item, waiting up to 5s for one.
     pub(crate) async fn next_queued(agent_state: &AgentState) -> InboundMessageView {
         let queue = agent_state.queue();
         tokio::time::timeout(std::time::Duration::from_secs(5), queue.wait_ready())
@@ -752,7 +677,6 @@ mod tests {
         Event::Stopped(SubAgentStopped { path: path.into() })
     }
 
-    /// The relay's sub-agent events 200ms after the `n`th, or after 5s.
     async fn events(relay: &ScriptedRelay, n: usize) -> Vec<Event> {
         let deadline = Instant::now() + Duration::from_secs(5);
         while relay.sub_agent_events().len() < n && Instant::now() < deadline {
@@ -762,8 +686,6 @@ mod tests {
         relay.sub_agent_events()
     }
 
-    /// A sub-agent's harness the test drives. Its one attach gets what is
-    /// sent on `frames` and ends when `frames` drops.
     struct Driven {
         uri: String,
         frames: mpsc::Sender<Result<DispatchFrame, Status>>,
@@ -880,7 +802,6 @@ mod tests {
         assert_eq!(got, [(PATH, "Bash")], "the path overwrites the one sent");
     }
 
-    /// An older attach may still be open when the restarted harness attaches.
     #[tokio::test]
     async fn a_restart_attaches_each_listed_path_ahead_of_an_older_attach() {
         let held = sub_agent_link();

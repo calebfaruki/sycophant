@@ -9,13 +9,11 @@ use toolset_proto::{turn_event, TurnComplete, TurnEvent};
 
 use crate::clients::{RelayRpc, TurnSource};
 
-/// Sink for streamed activity frames produced during a turn.
 #[async_trait::async_trait]
 pub(crate) trait StreamSink: Send {
     async fn emit(&mut self, item: StreamItem);
 }
 
-/// A sink that drops every frame.
 pub(crate) struct NullSink;
 
 #[async_trait::async_trait]
@@ -23,9 +21,6 @@ impl StreamSink for NullSink {
     async fn emit(&mut self, _item: StreamItem) {}
 }
 
-/// Streamed-activity sink backed by the gateway's `DeliverStreamItem` RPC.
-/// Delivery is best-effort (a failure is logged, then dropped) — a dropped
-/// delta must never fail the turn.
 pub(crate) struct GatewaySink<'a> {
     pub(crate) rpc: &'a mut dyn RelayRpc,
 }
@@ -39,16 +34,10 @@ impl StreamSink for GatewaySink<'_> {
     }
 }
 
-/// Per-turn emit bookkeeping: which item runs are currently open. Threaded
-/// across every `consume_turn_stream` call within one `llm_loop` so item ids
-/// stay stable across continuation turns.
 pub(crate) struct EmitState {
     message_id: String,
-    /// Item id of the currently-open text run, if any.
     text_item: Option<String>,
-    /// Item id of the currently-open tool-use run (the upstream tool id).
     tool_item: Option<String>,
-    /// Counter minting stable text-run item ids (upstream sends no id for text).
     text_runs: u64,
 }
 
@@ -81,14 +70,8 @@ impl EmitState {
     }
 }
 
-/// Map one model turn-event to the streamed-item frames it produces. Pure
-/// aside from the `state` bookkeeping it advances (open-run ids).
-/// Terminal `Complete`/`Error` and other events produce no frames — the
-/// terminal reply is delivered separately.
 fn stream_items_for(event: &TurnEvent, state: &mut EmitState) -> Vec<StreamItem> {
     match &event.event {
-        // Streamed assistant text. Empty deltas are provider heartbeats — skip
-        // them so an empty run never opens a text item.
         Some(turn_event::Event::ContentDelta(d)) if !d.text.is_empty() => {
             let mut frames = Vec::new();
             let item_id = match &state.text_item {
@@ -114,8 +97,6 @@ fn stream_items_for(event: &TurnEvent, state: &mut EmitState) -> Vec<StreamItem>
             ));
             frames
         }
-        // A new tool call. Ends any open text run and opens a tool item keyed
-        // by the upstream tool id.
         Some(turn_event::Event::ToolUseStart(t)) => {
             let mut frames = Vec::new();
             if let Some(id) = state.text_item.take() {
@@ -132,7 +113,6 @@ fn stream_items_for(event: &TurnEvent, state: &mut EmitState) -> Vec<StreamItem>
             ));
             frames
         }
-        // Partial JSON arguments for the open tool item.
         Some(turn_event::Event::ToolUseInput(i)) => match &state.tool_item {
             Some(id) => vec![state.next_frame(
                 id.clone(),
@@ -153,20 +133,12 @@ pub(crate) struct TurnResult {
     pub tool_calls: Vec<ToolCall>,
 }
 
-/// Why a turn stream stopped without a terminal `Complete`. `Ended` carries
-/// the stream's error (idle timeout, EOF, stream error, TurnError);
-/// `Cancelled` is a client-initiated local stop that abandons the stream.
 #[derive(Debug)]
 pub(crate) enum TurnAbort {
     Ended(String),
     Cancelled,
 }
 
-/// Consume one turn stream, racing it against a cancellation
-/// token. When the token fires, the model stream is abandoned (dropped by
-/// the caller when this returns) and `Cancelled` is returned WITHOUT draining
-/// the remaining events — this is the "abandon in-flight work" half of a
-/// local stop.
 pub(crate) async fn consume_turn_stream(
     source: &mut dyn TurnSource,
     idle_gap: Duration,
@@ -190,8 +162,6 @@ pub(crate) async fn consume_turn_stream(
             Ok(None) => return Err(TurnAbort::Ended("stream ended without TurnComplete".into())),
             Ok(Some(event)) => {
                 let event = event.map_err(TurnAbort::Ended)?;
-                // Streamed activity frames emit DURING the turn, before the
-                // terminal Complete/Error is returned to the caller.
                 for frame in stream_items_for(&event, emit) {
                     sink.emit(frame).await;
                 }
@@ -203,10 +173,6 @@ pub(crate) async fn consume_turn_stream(
     }
 }
 
-/// Pure event-processing logic, separated for testability.
-///
-/// Returns `Ok(Some(result))` on a terminal `Complete` event, `Err` on a
-/// terminal `Error` event, and `Ok(None)` on a non-terminal progress event.
 fn process_turn_event(event: TurnEvent) -> Result<Option<TurnResult>, String> {
     match event.event {
         Some(turn_event::Event::Complete(TurnComplete {
@@ -223,9 +189,6 @@ fn process_turn_event(event: TurnEvent) -> Result<Option<TurnResult>, String> {
             }))
         }
         Some(turn_event::Event::Error(e)) => Err(format!("turn error {}: {}", e.code, e.message)),
-        // ContentDelta, ToolUseStart, ToolUseInput are streaming progress
-        // events — we skip them since the final TurnComplete has the
-        // accumulated result.
         _ => Ok(None),
     }
 }
@@ -288,7 +251,6 @@ mod tests {
         assert_eq!(frames.len(), 2, "first delta emits Start then Delta");
         assert!(is_text_start(&frames[0]));
         assert_eq!(text_delta_of(&frames[1]), Some("hello"));
-        // The start and delta share one item id.
         assert_eq!(frames[0].item_id, frames[1].item_id);
         assert_eq!(frames[0].message_id, "mid-1");
     }
@@ -298,7 +260,6 @@ mod tests {
         let mut state = EmitState::new("c".into());
         let first = stream_items_for(&content_delta("a"), &mut state);
         let second = stream_items_for(&content_delta("b"), &mut state);
-        // Second delta emits only a Delta (no new Start) on the same item.
         assert_eq!(second.len(), 1);
         assert_eq!(text_delta_of(&second[0]), Some("b"));
         assert_eq!(second[0].item_id, first[0].item_id);
@@ -328,7 +289,6 @@ mod tests {
         let mut state = EmitState::new("c".into());
         stream_items_for(&content_delta("thinking"), &mut state);
         let frames = stream_items_for(&tool_start("tc-1", "Bash"), &mut state);
-        // First frame stops the text item, second opens the tool item.
         assert_eq!(frames.len(), 2);
         assert!(matches!(frames[0].phase, Some(stream_item::Phase::Stop(_))));
         assert_eq!(tool_name_of(&frames[1]), Some("Bash"));
@@ -336,11 +296,8 @@ mod tests {
 
     #[test]
     fn separate_text_runs_number_item_ids_sequentially() {
-        // Two distinct text runs (text → tool → text) must open items
-        // text-1 then text-2, so their ids do not collide.
         let mut state = EmitState::new("c".into());
         let first = stream_items_for(&content_delta("a"), &mut state);
-        // Tool start ends the open text run so the next delta opens a NEW run.
         stream_items_for(&tool_start("t", "Bash"), &mut state);
         let second = stream_items_for(&content_delta("b"), &mut state);
 
@@ -353,9 +310,6 @@ mod tests {
 
     #[tokio::test]
     async fn frames_emit_before_terminal_complete() {
-        // A fake stream (delta → toolstart → toolinput → Complete) drives a
-        // capturing sink; every progress frame must land BEFORE consume
-        // returns the terminal result.
         use std::collections::VecDeque;
 
         use crate::test_doubles::{complete_turn, CapturingSink, ScriptedSource};
@@ -386,9 +340,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(result.stop_reason, StopReason::EndTurn);
-        // text Start + text Delta + text Stop (tool_start closes the run) +
-        // tool Start + tool-input Delta = 5 frames, all captured before the
-        // terminal result was returned.
         assert_eq!(sink.0.len(), 5);
         assert!(is_text_start(&sink.0[0]));
         assert_eq!(text_delta_of(&sink.0[1]), Some("hi"));
@@ -412,9 +363,6 @@ mod tests {
 
     #[tokio::test]
     async fn idle_timeout_fires_on_inference_job_silence() {
-        // An inference job that connected then went silent must fail the turn, not
-        // hang it. A tiny real gap + a parked source makes the timeout
-        // fire fast.
         let mut src = crate::test_doubles::ParkedSource;
         let mut sink = NullSink;
         let mut emit = EmitState::new("c".into());
@@ -432,12 +380,6 @@ mod tests {
 
     #[tokio::test]
     async fn stream_ends_without_terminal_returns_err() {
-        // An inference-job stream that closes cleanly (EOF) without ever sending a
-        // terminal Complete/Error must fail the turn, not hang or falsely
-        // succeed — a dropped connection reads as end-of-stream, not an error.
-        // Distinct from idle_timeout (which stalls): here next_event returns
-        // None. A normal (not tiny) gap proves it's the clean-EOF arm, not the
-        // timeout arm, that fires.
         let mut src = crate::test_doubles::ScriptedSource {
             events: std::collections::VecDeque::new(),
         };
@@ -458,15 +400,11 @@ mod tests {
         ));
     }
 
-    // consume_turn_stream must race the turn against a cancellation signal and,
-    // when fired, return a distinct Cancelled outcome WITHOUT draining the
-    // remaining stream (abandon).
     #[tokio::test]
     async fn cancel_abandons_stream_before_it_completes() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
 
-        // A source that never terminates on its own: it keeps yielding deltas.
         struct Endless {
             polled: Arc<AtomicUsize>,
         }
@@ -479,7 +417,7 @@ mod tests {
         }
 
         let token = tokio_util::sync::CancellationToken::new();
-        token.cancel(); // already cancelled before the first poll
+        token.cancel();
 
         let polled = Arc::new(AtomicUsize::new(0));
         let mut src = Endless {
@@ -497,7 +435,6 @@ mod tests {
         )
         .await;
 
-        // The cancel arm must win over an endless source and yield Cancelled.
         assert!(
             matches!(outcome, Err(TurnAbort::Cancelled)),
             "a fired cancel must abandon the turn as Cancelled, got {outcome:?}"

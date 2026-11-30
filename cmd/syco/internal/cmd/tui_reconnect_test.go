@@ -1,6 +1,3 @@
-// The tests in this file cover losing the relay: reconnecting with
-// backoff and where the wait counts down.
-
 package cmd
 
 import (
@@ -15,8 +12,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// startNotice is the start screen's line under the line beneath the
-// panel, or "" when there is none (a blank line or the corners row).
 func (d *tuiDriver) startNotice() string {
 	lines := strings.Split(d.view(), "\n")
 	at := panelEdge(d.t, lines) + 2
@@ -45,7 +40,6 @@ func TestTUIStartScreenShowsTheConnectErrorRedAndTheCountdownDimOnOneLineUnderTh
 		t.Fatalf("error is not red or the countdown is not dim:\n%q", raw)
 	}
 
-	// Narrow: cut to the width on one line, the screen still exactly full.
 	d.update(tea.WindowSizeMsg{Width: 30, Height: 24})
 	lines := strings.Split(d.view(), "\n")
 	if len(lines) != 24 {
@@ -87,7 +81,6 @@ func TestTUIReconnectWaitsDoubleFromOneSecondToAThirtySecondCapAndCountDownEachS
 		}
 	}
 
-	// Every countdown value shown, in order, once per stretch it shows.
 	var seen []int
 	last := -1
 	deadline := time.After(10 * time.Second)
@@ -113,8 +106,6 @@ func TestTUIReconnectWaitsDoubleFromOneSecondToAThirtySecondCapAndCountDownEachS
 	}
 }
 
-// A retry fails with the same error as the first connect, and the
-// countdown beside it already says it reconnects.
 func TestTUIStartScreenShowsARetrysErrorAsTheFirstConnectsWas(t *testing.T) {
 	newClientEnv(t)
 	cfgDir, p, token := testProfile(t)
@@ -204,7 +195,6 @@ func TestTUIAReplacedStreamsLateErrorStartsNoSecondReconnect(t *testing.T) {
 		return strings.HasPrefix(d.footerLeft(), "tester · ")
 	})
 	f.nextStream(t, time.Second)
-	// The replaced stream's error arrives late.
 	d.update(streamErrMsg{stream: old})
 	if left := d.footerLeft(); !strings.HasPrefix(left, "tester · ") {
 		t.Fatalf("the replaced stream's error disconnected the new one: %q", left)

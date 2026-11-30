@@ -1,4 +1,3 @@
-# NodePort traffic from the k3d load balancer arrives from outside the pod network.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:

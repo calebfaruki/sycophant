@@ -1,23 +1,3 @@
-# Apiserver identity trust. Renders a Kubernetes
-# StructuredAuthenticationConfiguration from the operator's idp block: the
-# issuer, its audience, and the claim mapping. The legacy per-flag apiserver
-# auth path needs a restart to change; the structured config hot-reloads. It
-# always renders off the idp contract; the bundled Dex is the default issuer
-# that keeps a bare install valid.
-#
-# The document is wrapped in a ConfigMap because AuthenticationConfiguration
-# is an apiserver config FILE, not a cluster API object; the ConfigMap is the
-# smallest applyable carrier. Pointing the apiserver at it via
-# `--authentication-config` is the operator's job.
-#
-# Config-only issuer swap: this carries only issuer URLs and claim names, never
-# key material. The apiserver fetches the issuer's public keys from its
-# Discovery endpoint (`.well-known/openid-configuration`) at runtime. The IdP
-# signing key is the IdP's and never lands here.
-#
-# The anonymous block replaces the apiserver's default anonymous access, so
-# /healthz, /livez, /readyz and /version answer 401 to callers without
-# credentials. A load balancer that health-checks the apiserver must send them.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -52,11 +32,6 @@ data:
           {{- end }}
         claimMappings:
           username:
-            # Identity is the stable OIDC subject, never an operator-chosen
-            # claim: only `sub` is guaranteed unique and never reassigned.
-            # Prefixed with the issuer so the subject namespace is the issuer's
-            # own. No other claim is mapped. Mapping one only widens the
-            # identity surface.
             claim: sub
             prefix: {{ printf "%s#" .Values.idp.issuer | quote }}
           {{- if include "sycophant.selfService" . }}

@@ -1,9 +1,3 @@
-{{- /*
-One toolset's ConfigMap, `ts-<name>`: the toolset provision command's flat
-data verbatim. The harness watches the `sycophant.md/type: toolset` label set
-and keys each toolset by its `app.kubernetes.io/name`, so a change takes effect
-without a restart.
-*/}}
 apiVersion: v1
 kind: ConfigMap
 metadata:

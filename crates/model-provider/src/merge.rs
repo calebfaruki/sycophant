@@ -2,10 +2,6 @@ use crate::StreamEvent;
 use futures::stream;
 use serde_json::{Map, Value};
 
-/// Map a list of clobbered managed-field names into a synthetic `StreamEvent`
-/// stream. Each field becomes one `StreamEvent::Warning` carrying its own
-/// `clobber_reason`. Concatenated by providers ahead of the live SSE stream
-/// so the audit log sees the warnings before any response chunk.
 pub fn warning_stream_for(
     clobbers: Vec<String>,
 ) -> impl futures::Stream<Item = Result<StreamEvent, String>> {
@@ -15,24 +11,17 @@ pub fn warning_stream_for(
     }))
 }
 
-/// Static reason text for a managed field clobbered by principal-supplied
-/// params. Generic for fields not in the table; the controller-side audit
-/// log keys on `field`, so the reason is principal-facing UX.
 pub fn clobber_reason(field: &str) -> &'static str {
     match field {
-        "model" => "operator binds the model identifier to the API key via Model",
+        "model" => "sysadmin binds the model identifier to the API key via Model",
         "messages" | "contents" => "conversation history is owned by sycophant",
         "system" | "systemInstruction" => "system prompt is owned by sycophant",
         "tools" | "functionDeclarations" => "tool definitions are owned by sycophant",
         "stream" => "streaming is required for sycophant's audit log",
-        _ => "operator-bound; principal override discarded",
+        _ => "sysadmin-bound; principal override discarded",
     }
 }
 
-/// Clone `params` (or an empty Map if None) into a body Map, then return it
-/// alongside the result of `detect_clobbers` against the same managed list.
-/// The caller writes managed values into the returned body last, after using
-/// the returned `Vec<String>` to emit warnings.
 pub fn build_managed_body(
     params: Option<&Map<String, Value>>,
     managed: &[&str],
@@ -42,8 +31,6 @@ pub fn build_managed_body(
     (body, clobbers)
 }
 
-/// Return the subset of `managed` keys that are present in `body`, in the
-/// order they appear in `managed`, with no duplicates.
 pub fn detect_clobbers(body: &Map<String, Value>, managed: &[&str]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for key in managed {
@@ -115,7 +102,7 @@ mod tests {
         let unknown = clobber_reason("unknown");
 
         assert!(
-            model.contains("operator binds the model identifier"),
+            model.contains("sysadmin binds the model identifier"),
             "model reason: {model}"
         );
         assert_eq!(messages, contents, "messages and contents share a reason");
@@ -129,11 +116,10 @@ mod tests {
         assert!(tools.contains("tool definitions"), "tools reason: {tools}");
         assert!(stream.contains("streaming"), "stream reason: {stream}");
         assert!(
-            unknown.contains("operator-bound"),
+            unknown.contains("sysadmin-bound"),
             "unknown reason: {unknown}"
         );
 
-        // Each managed field has a distinct reason from the generic fallback.
         for r in [model, messages, system, tools, stream] {
             assert_ne!(r, unknown);
         }

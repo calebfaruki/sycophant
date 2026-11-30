@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Regenerate Go protobuf stubs from the shared .proto files.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

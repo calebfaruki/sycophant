@@ -9,10 +9,6 @@ import (
 	commonpb "github.com/sycophant-md/sycophant/cmd/syco/internal/proto/sycophant/common/v1"
 )
 
-// A one-shot whose stream drops before its turn ends stops and points the
-// person at `syco chat`. The conversation is shared, so it neither reads the
-// agent-wide turn state nor prints a reply from history: either could be
-// someone else's.
 func TestOneShotStreamDropExitsAndPointsAtSycoChat(t *testing.T) {
 	const (
 		msgID      = "msg-drop"
@@ -28,8 +24,6 @@ func TestOneShotStreamDropExitsAndPointsAtSycoChat(t *testing.T) {
 	first.push(turnStateFrame(msgID, commonpb.TurnState_TURN_STATE_WORKING))
 	first.push(streamTextFrames(msgID, "item-predrop", preDrop)...)
 
-	// Another person's turn ends, failed, while this command's stream is
-	// down.
 	f.appendHistory(userEntry("UserOtherPersonHeron"), assistantEntry(otherReply))
 	f.setTurnState(commonpb.TurnState_TURN_STATE_FAILED)
 	first.end()

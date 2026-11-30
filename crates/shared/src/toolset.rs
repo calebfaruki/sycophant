@@ -1,28 +1,13 @@
-//! Toolset config and tool-call validation. `ToolsetSecret` is one Secret a
-//! toolset is given and where it mounts, `ToolsetConfig`/`ToolsetEntry` carry each
-//! toolset's image, runtime shape and tools (merged live from the per-toolset
-//! `ts-<name>` ConfigMaps the harness watches), and `validate_call_input`
-//! checks an LLM's arguments against a tool's `ArgDecl`s.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use k8s_openapi::api::core::v1::ConfigMap;
 
-/// Conventional mount path for the workspace PVC inside every tool Job.
-/// Not configurable: tool images target `/workspace`.
 pub const WORKSPACE_MOUNT_PATH: &str = "/workspace";
 
-/// The projected ServiceAccount token mount every tool job depends on.
 const SA_TOKEN_MOUNT_PATH: &str = "/var/run/secrets/kubernetes.io/serviceaccount";
 
-/// The image's dispatch entrypoint directory.
 const DISPATCH_MOUNT_PATH: &str = "/etc/toolset";
 
-/// One Secret a toolset is given, from the agent's provision command.
-///
-/// `secret` names the Kubernetes Secret. `path` is the absolute path its
-/// credential file lands at inside each of the toolset's tool jobs. Every call
-/// of the toolset gets every one of its Secrets.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolsetSecret {
     pub secret: String,
@@ -30,8 +15,6 @@ pub struct ToolsetSecret {
 }
 
 impl ToolsetSecret {
-    /// Build a toolset Secret, refusing an empty name, a relative or empty
-    /// path, and a path a tool job already mounts.
     pub fn new(secret: String, path: String) -> Result<Self, String> {
         if secret.is_empty() {
             return Err("a toolset Secret must name a Secret".into());
@@ -54,16 +37,12 @@ impl ToolsetSecret {
     }
 }
 
-/// The live toolset table, keyed by the `app.kubernetes.io/name` label of each
-/// `ts-<name>` ConfigMap labelled `sycophant.md/type: toolset`.
 #[derive(Clone, Default)]
 pub struct ToolsetConfig {
     map: HashMap<String, ToolsetEntry>,
 }
 
 impl ToolsetConfig {
-    /// Merge every toolset ConfigMap into one table. A ConfigMap that fails to
-    /// parse is skipped and named in the returned errors.
     pub fn merge_configmaps<'a, I>(cms: I) -> (Self, Vec<String>)
     where
         I: IntoIterator<Item = &'a ConfigMap>,
@@ -87,13 +66,6 @@ impl ToolsetConfig {
     }
 }
 
-/// One toolset, parsed from its ConfigMap's flat data. It owns no credential
-/// and no network hole.
-///
-/// `image` selects the tool job's pod; `keepalive` tells the reader when to reap
-/// it. Neither is forwarded to the tool job. `env` forwards each key verbatim
-/// into the tool job as an environment variable. `tools` are the tools the
-/// image serves.
 #[derive(Clone, Debug, Default)]
 pub struct ToolsetEntry {
     pub image: Option<String>,
@@ -103,8 +75,6 @@ pub struct ToolsetEntry {
     pub tools: Vec<ToolDecl>,
 }
 
-/// One tool a toolset serves: its LLM-facing name and description and its
-/// declared args.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ToolDecl {
     pub name: String,
@@ -113,7 +83,6 @@ pub struct ToolDecl {
 }
 
 impl ToolDecl {
-    /// The tool's JSON Schema `parameters` object, generated from its args.
     pub fn parameters_json(&self) -> String {
         let required: Vec<&str> = self
             .args
@@ -142,13 +111,9 @@ impl ToolDecl {
     }
 }
 
-/// One tool's args as flat fields, keyed by arg name then attribute.
 type ArgFields<'a> = BTreeMap<&'a str, BTreeMap<&'a str, &'a str>>;
 
 impl ToolsetEntry {
-    /// Build one toolset from flat keys: `image`, `keepalive`,
-    /// `deadlineSeconds`, `env.<NAME>`, `tool.<name>.description` and
-    /// `tool.<name>.arg.<arg>.<type|required|env|description>`.
     fn from_data(data: &BTreeMap<String, String>) -> Result<Self, String> {
         let mut entry = ToolsetEntry::default();
         let mut tools: BTreeMap<&str, (String, ArgFields)> = BTreeMap::new();
@@ -214,7 +179,6 @@ impl ToolsetEntry {
         Ok(entry)
     }
 
-    /// The `env` keys as environment pairs, in a stable order.
     pub fn forwarded_env(&self) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = self
             .env
@@ -226,17 +190,6 @@ impl ToolsetEntry {
     }
 }
 
-/// Convert an LLM-facing tool name to a K8s name segment (RFC 1123:
-/// `[a-z0-9]([-a-z0-9]*[a-z0-9])?`). Used to build tool Job names from
-/// PascalCase / camelCase / snake_case canonical identifiers.
-///
-/// Rules:
-/// - `_` → `-`
-/// - Uppercase becomes lowercase; a `-` is inserted before it when the
-///   previous character is lowercase or a digit (camelCase boundary), or
-///   when the previous character is uppercase and the next is lowercase
-///   (acronym-to-Title boundary, e.g. `XMLHttp` → `xml-http`).
-/// - Leading/trailing hyphens are trimmed to satisfy RFC 1123.
 pub fn tool_name_to_k8s_segment(name: &str) -> String {
     let bytes = name.as_bytes();
     let mut out = String::with_capacity(bytes.len() + 4);
@@ -266,9 +219,6 @@ pub fn tool_name_to_k8s_segment(name: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
-/// A single declared tool argument: its LLM-facing `name`, JSON `ty`, whether
-/// it is `required`, the `env` var the runtime sets from its value, and an
-/// optional `description`. Feeds the per-agent harness dispatch producer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArgDecl {
     pub name: String,
@@ -307,9 +257,6 @@ impl ArgType {
     }
 }
 
-/// The terminal reasons an LLM-provided `input_json` fails validation against a
-/// tool's declared `args`. Each maps to a gRPC `InvalidArgument` at the
-/// dispatch boundary via `From<ArgValidationError> for tonic::Status`.
 #[derive(Debug, thiserror::Error)]
 pub enum ArgValidationError {
     #[error("input is not valid JSON: {0}")]
@@ -330,11 +277,6 @@ impl From<ArgValidationError> for tonic::Status {
     }
 }
 
-/// Validate an LLM-provided `input_json` payload against a tool's declared
-/// `args`. On success, returns a map of `env_var_name -> value_as_string`
-/// — the env vars the runtime will set on the `make` invocation. The map
-/// only contains entries the LLM provided (optional+missing args are absent
-/// from the result; they do not appear as empty env vars).
 pub fn validate_call_input(
     input_json: &str,
     args: &[ArgDecl],
@@ -532,8 +474,6 @@ mod tests {
         assert!(err.to_string().contains("unknown input field 'bogus'"));
     }
 
-    /// (declared type, input value, expected env value or None for a
-    /// wrong-type rejection).
     #[test]
     fn validate_passes_typed_values_to_env_and_rejects_wrong_types() {
         let cases = [

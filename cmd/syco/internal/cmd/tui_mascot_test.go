@@ -1,6 +1,3 @@
-// The tests in this file cover the mascot on the start screen and in the
-// conversation view, and the minimal setting that hides it.
-
 package cmd
 
 import (
@@ -20,7 +17,6 @@ const imageCell = "\U0010EEEE"
 
 const testCellW, testCellH = 8, 16
 
-// initRaw is what m's Init writes to the terminal unprocessed.
 func initRaw(t *testing.T, m *tuiModel) string {
 	t.Helper()
 	var raw strings.Builder
@@ -90,10 +86,6 @@ func TestTUIStartScreenShowsTheMascotLeftOfTheLogoFlushWithItsBottomOnlyWhileThe
 	m := d.model.(*tuiModel)
 	logoLines := logoRows()
 
-	// The start screen holds the mascot beside the logo only while the
-	// window, less its corner row, has room for the taller of the two, a
-	// blank row and the panel with its footer. noRoom is the first height
-	// short of that.
 	probe := &tuiModel{}
 	probe.enableImages(testCellW, testCellH)
 	pw := m.panelWidth()
@@ -148,7 +140,6 @@ func TestTUIStartScreenShowsTheMascotLeftOfTheLogoFlushWithItsBottomOnlyWhileThe
 	wantMascot("back at 80x40")
 }
 
-// barColumn is the screen column of the first of marks in line, or -1.
 func barColumn(line string, marks ...string) int {
 	for _, mark := range marks {
 		if i := strings.Index(line, mark); i >= 0 {
@@ -158,7 +149,6 @@ func barColumn(line string, marks ...string) int {
 	return -1
 }
 
-// afterBar is a panel row's text right of its bar.
 func afterBar(line string) string {
 	i := strings.Index(line, "┃")
 	if i < 0 {
@@ -167,8 +157,6 @@ func afterBar(line string) string {
 	return strings.TrimSpace(line[i+len("┃"):])
 }
 
-// The panel is its top padding, one input row, a blank row, the info row
-// and its bottom edge. The footer is the view's last line.
 func TestTUIConversationShowsTheMascotLeftOfThePanelFlushWithItsBottomEdge(t *testing.T) {
 	_, d, _ := startedTUI(t, "UserMascotChatIbis")
 	m := d.model.(*tuiModel)
@@ -216,9 +204,6 @@ func TestTUIConversationWithTheMascotIsAsTallAsTheWindow(t *testing.T) {
 	}
 }
 
-// The mascot takes its columns from the panel and the footer only while the
-// agent name under the input and the identity line in the footer both stay
-// whole. Neither is cut at either width.
 func TestTUIConversationDropsTheMascotOnlyOnceKeepingItWouldCutTheAgentNameOrTheIdentityLine(t *testing.T) {
 	f, d, _ := startedTUI(t, "UserMascotRoomIbis")
 	m := d.model.(*tuiModel)
@@ -248,9 +233,7 @@ func TestTUIConversationDropsTheMascotOnlyOnceKeepingItWouldCutTheAgentNameOrThe
 		}
 	}
 
-	// The identity line is the wider: it decides.
 	check(testAgent, ansi.StringWidth(identity)+2*panelPad)
-	// An agent name wider than the identity line decides.
 	const long = "AgentNameWiderThanTheIdentityLineHeron"
 	check(long, len(long)+1+2*panelPad)
 }

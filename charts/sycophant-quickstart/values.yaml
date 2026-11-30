@@ -1,3 +1,0 @@
-# No user-tunable values. This chart bundles sycophant cluster-scoped
-# resources only. Cilium and Kyverno values live alongside the install
-# script that uses them: scripts/quickstart-values/{cilium,kyverno}.yaml.

@@ -1,9 +1,3 @@
-//! Dispatch mode's link to the parent agent's harness.
-//!
-//! A dispatch serves `DispatchLink` and the parent's harness attaches to it.
-//! The link carries the dispatch's approval requests up to the parent and
-//! holds the dispatch's final answer until the parent takes it.
-
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -28,9 +22,6 @@ use crate::queue::Inbox;
 
 const ATTACH_DROPPED: &str = "the parent's attach dropped";
 
-/// One attached parent: where frames go, and the request waiting on it.
-/// The dispatch's one turn loop sends one request at a time, so the next
-/// response answers it.
 struct Attach {
     frames: mpsc::Sender<Result<DispatchFrame, Status>>,
     waiting: Mutex<Option<oneshot::Sender<SendServerRequestAndAwaitResponse>>>,
@@ -41,24 +32,18 @@ struct Link {
     namespace: String,
     verifier: Arc<dyn TokenVerifier>,
     answer: watch::Sender<Option<dispatch_frame::Frame>>,
-    /// The newest attach. Only its inbound task holds it, so it is gone
-    /// once that stream ends.
     attached: watch::Sender<Option<Weak<Attach>>>,
     taken: watch::Sender<bool>,
     stopped: watch::Sender<bool>,
     inbox: Inbox,
 }
 
-/// The dispatch's `RelayRpc`: a link to the attached parent agent's harness.
 #[derive(Clone)]
 pub(crate) struct ParentLink {
     link: Arc<Link>,
 }
 
 impl ParentLink {
-    /// `parent` is the only agent whose harness may attach, and only from
-    /// `namespace`. `verifier` returns the caller's TokenReview username.
-    /// A `message` frame lands in `inbox`.
     pub(crate) fn new(
         parent: impl Into<String>,
         namespace: impl Into<String>,
@@ -79,12 +64,10 @@ impl ParentLink {
         }
     }
 
-    /// Resolves once the parent sends `answer_taken`.
     pub(crate) async fn answer_taken(&self) {
         let _ = self.link.taken.subscribe().wait_for(|taken| *taken).await;
     }
 
-    /// Resolves once the parent sends `stop`.
     pub(crate) async fn stopped(&self) {
         let _ = self.link.stopped.subscribe().wait_for(|s| *s).await;
     }
@@ -132,13 +115,11 @@ impl RelayRpc for ParentLink {
             }))
             .await
             .map_err(|_| ATTACH_DROPPED)?;
-        // Holding the attach would keep its answer slot open after it drops.
         drop(attach);
         let response = done.await.map_err(|_| ATTACH_DROPPED)?;
         Ok(response.into())
     }
 
-    /// A dispatch streams nothing to its parent.
     async fn deliver_stream_item(&mut self, _item: StreamItem) -> Result<bool, String> {
         Ok(false)
     }
@@ -155,12 +136,10 @@ impl RelayRpc for ParentLink {
         Ok(true)
     }
 
-    /// A sub-agent starts no sub-agents of its own, so it sends no events.
     async fn deliver_sub_agent_event(&mut self, _event: SubAgentEvent) -> Result<bool, String> {
         Ok(false)
     }
 
-    /// A turn that ends with no reply holds its reason as a failure.
     async fn deliver_turn_state(&mut self, turn_state: TurnStateEvent) -> Result<bool, String> {
         let ended = turn_state.state != TurnState::Working as i32;
         if ended && self.link.answer.borrow().is_none() {
@@ -226,10 +205,8 @@ impl DispatchLink for ParentLink {
                     _ => {}
                 }
             }
-            // Dropping the attach here ends a request still waiting on it.
         });
 
-        // The final answer or failure goes to every attach, once it is held.
         let answer = WatchStream::new(self.link.answer.subscribe())
             .filter_map(|answer| answer)
             .map(|frame| DispatchFrame { frame: Some(frame) })
@@ -239,18 +216,15 @@ impl DispatchLink for ParentLink {
     }
 }
 
-/// The verifier `Attach` checks the parent's token with.
 pub(crate) fn dispatch_verifier(client: kube::Client) -> K8sTokenVerifier {
     K8sTokenVerifier::new(client, HARNESS_DISPATCH_AUDIENCE)
 }
 
-/// The dispatch's message source: its mandate, once.
 pub(crate) struct MandateSource {
     mandate: Option<InboundMessage>,
 }
 
 impl MandateSource {
-    /// `path` is the sub-agent's path, `<sub-agent>/<id>`, `agent` its parent agent.
     pub(crate) fn new(
         path: impl Into<String>,
         mandate: impl Into<String>,

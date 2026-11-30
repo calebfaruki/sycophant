@@ -150,7 +150,6 @@ func buildHTTPClient(caBundlePEM string) *http.Client {
 	}
 }
 
-// jsonStringField extracts a string field from a JSON object.
 func jsonStringField(data []byte, key string) string {
 	var m map[string]interface{}
 	if err := json.Unmarshal(data, &m); err != nil {

@@ -1,12 +1,4 @@
 {{- if include "sycophant.renderKyverno" . }}
-# Identity-keyed admission gate on dispatch Job CREATE. An agent's harness
-# starts one of its sub-agents as a Job in its own namespace. The pod runs as
-# the sub-agent's ServiceAccount, on the agent's harness image, with the agent's
-# conversation volume at the sub-agent's own subPath. The mutate stamps the
-# pod's identity labels and makes the Job owned by the sub-agent's
-# ServiceAccount, so deleting the sub-agent deletes its Jobs and pods. The pod
-# does not carry the agent's own label, so the agent's Deployment and relay
-# Service never select it. The validate denies every Job outside that shape.
 apiVersion: policies.kyverno.io/v1
 kind: MutatingPolicy
 metadata:
@@ -21,9 +13,6 @@ spec:
   {{- include "sycophant.tenantJobCreateMatch" . | nindent 2 }}
   {{- include "sycophant.dispatchJobGateIdentity" . | nindent 2 }}
   mutations:
-    # Authored from the creating identity and the pinned ServiceAccount, so
-    # they overwrite any carried value. A map merges by key, so the creator's
-    # other labels survive.
     - patchType: ApplyConfiguration
       applyConfiguration:
         expression: >-
@@ -41,7 +30,6 @@ spec:
               }
             }
           }
-    # The one owner, replacing any the creator set.
     - patchType: JSONPatch
       jsonPatch:
         expression: >-
@@ -139,8 +127,6 @@ spec:
         a dispatch Job may mount only the agent's conversation volume
         ag-<agent>-conversation, and every mount of it must set subPath
         <sub>/<id>.
-    # A harness holds no Secret, so no Secret is approved: every site a
-    # Secret can be named is denied.
     - expression: >-
         variables.volumes.all(v, !has(v.secret))
           && variables.volumes.all(v,

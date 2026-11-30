@@ -1,9 +1,3 @@
-# The operator-owned system namespace: holds the shared SeaweedFS object store
-# (a running Deployment, installed by the
-# sycophant-objectstore chart). PSA-restricted, so any pod admitted here must
-# satisfy the restricted profile; the SeaweedFS spec does. Applied out-of-band
-# (by `sycoadm setup`) rather than as a chart template, because helm can't
-# manage its own release namespace and --create-namespace would land it bare.
 apiVersion: v1
 kind: Namespace
 metadata:

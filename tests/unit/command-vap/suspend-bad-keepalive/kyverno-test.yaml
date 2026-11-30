@@ -6,7 +6,7 @@ policies:
   - ../policy.yaml
 resources:
   - command.yaml
-userinfo: ../operator.yaml
+userinfo: ../sysadmin.yaml
 variables: ../values.yaml
 results:
   - policy: command-suspend-tenant

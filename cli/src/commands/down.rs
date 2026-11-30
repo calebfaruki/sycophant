@@ -1,12 +1,9 @@
 use crate::commands::command;
 use crate::commands::common::wait_for;
-use crate::commands::operator::Operator;
+use crate::commands::sysadmin::Sysadmin;
 use crate::runner::{run_output, run_silent};
 use crate::scope::Scope;
 
-/// `sycoadm tenant down <name> --keepalive <days>` — write the suspend command.
-/// The cluster scales every tenant Deployment to zero and keeps the release,
-/// PVCs, and secrets until the keepalive passes.
 pub(crate) fn run(scope: &Scope, keepalive: &str) -> Result<(), String> {
     let ns = scope.release_name()?;
 
@@ -16,7 +13,7 @@ pub(crate) fn run(scope: &Scope, keepalive: &str) -> Result<(), String> {
     }
 
     eprintln!("Suspending tenant '{ns}'...");
-    command::suspend(&Operator::login(&scope.oidc_dir())?, &ns, keepalive)?;
+    command::suspend(&Sysadmin::login(&scope.oidc_dir())?, &ns, keepalive)?;
     wait_for("tenant Deployments scaled to zero", 120, || {
         run_output(
             "kubectl",

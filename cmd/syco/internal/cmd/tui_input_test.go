@@ -1,5 +1,3 @@
-// The tests in this file cover the chat input.
-
 package cmd
 
 import (
@@ -11,8 +9,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-// Some terminals send Shift+Enter as Escape then Enter, which arrives as
-// Alt+Enter.
 func TestTUIShiftEnterCtrlJAndAltEnterStartNewLinesThatEnterSendsAsOneMessage(t *testing.T) {
 	f, d, s := connectedTUI(t)
 
@@ -57,7 +53,6 @@ func TestTUIPastedLinesKeepTheirBreaksAndOnlyOuterBlankSpaceIsTrimmed(t *testing
 func TestTUIInputPastSixLinesScrollsInsideASixLinePanelWhileTheScreenStaysFilled(t *testing.T) {
 	_, d, _ := connectedTUI(t)
 	d.update(tea.WindowSizeMsg{Width: 80, Height: 30})
-	// The first message leaves the start screen for the chat layout.
 	d.send("UserGrowFirstGannet")
 
 	var typed []string
@@ -72,7 +67,6 @@ func TestTUIInputPastSixLinesScrollsInsideASixLinePanelWhileTheScreenStaysFilled
 	if len(lines) != 30 {
 		t.Fatalf("view is %d lines with a ten-line input, want the screen's 30:\n%s", len(lines), d.view())
 	}
-	// Below the input: a blank row, the info row, the bottom edge, the footer.
 	top := panelTop(t, lines)
 	if top != len(lines)-4-6-1 {
 		t.Fatalf("panel starts at %d of %d, want the input capped at six lines in it:\n%s", top, len(lines), d.view())

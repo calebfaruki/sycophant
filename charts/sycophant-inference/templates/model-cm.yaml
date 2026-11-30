@@ -1,9 +1,3 @@
-{{- /*
-One model's ConfigMap, `inf-<name>`: the inference provision command's flat data
-verbatim. The harness watches the `sycophant.md/type: model` label set and keys
-each model by its `app.kubernetes.io/name`, so a change takes effect on the next
-turn without a restart.
-*/}}
 apiVersion: v1
 kind: ConfigMap
 metadata:

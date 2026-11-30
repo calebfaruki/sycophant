@@ -1,49 +1,15 @@
-# sycophant-cluster: install once per cluster. Requires the Kyverno CRDs.
-# On Kubernetes 1.30-1.33 enable the StructuredAuthenticationConfiguration
-# feature gate; it is GA from 1.34.
-
-# The IdP trust block the apiserver's StructuredAuthenticationConfiguration is
-# rendered from: the issuer and its mandatory audience. Identity is always the
-# stable OIDC subject (`sub`), prefixed with the issuer, so it is not an
-# operator knob. No other claim is mapped. Swapping the IdP is a
-# config change here, not a code change. No signing key ever lives in the
-# chart — it is the IdP's.
-# A self-hosted issuer whose TLS cert does not chain to a public root (the
-# bundled Dex, an internal Keycloak) adds certificateAuthority with the PEM
-# the apiserver should trust when fetching JWKS. Omit it for a publicly-trusted
-# issuer (Okta, Entra, Google); the system trust store is used. This keeps
-# trusting a private issuer a config value, not an apiserver trust-store edit.
-#
-# The default points at the bundled sycophant-dex sibling chart installed in
-# sycophant-system, the zero-config default issuer. Add its
-# certificateAuthority when you install it, or override idp to point at your
-# own IdP.
 idp:
   issuer: https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex
   audience: sycophant-cluster
-  # certificateAuthority: |
-  #   -----BEGIN CERTIFICATE-----
-  #   ...bundled issuer CA...
-  #   -----END CERTIFICATE-----
 
-# The installer a provision command triggers. An admitted provision command
-# stamps a single-shot Job that runs its kind's chart baked into this image
-# against the tenant namespace. image/tag name the installer image; chartsDir is
-# the directory inside it holding one sycophant-<kind> chart per kind.
 provisioner:
   image: sycophant-provisioner
   tag: local
   pullPolicy: IfNotPresent
   chartsDir: /charts
 
-# Self-service tenants: issuer logins create their own tenants, gated by an
-# entitlement record per tenant. When on, operator is the operator's exact
-# issuer-prefixed identity, `<issuer>#<sub>`.
 selfService:
   enabled: false
-  # operator: https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#<sub>
 
-# How often the tenant file cleaner runs. Standard 5-field cron. The default
-# keeps production runs sparse; e2e overrides it to clean up promptly.
 reap:
   schedule: "*/10 * * * *"

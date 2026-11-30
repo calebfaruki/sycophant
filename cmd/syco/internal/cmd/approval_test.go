@@ -1,7 +1,3 @@
-// Tests for how syco answers the harness's tool-call approval requests: the
-// one-shot command reads one line of standard input per request, the TUI
-// takes a y or n key. Both run against the fake relay gateway.
-
 package cmd
 
 import (
@@ -14,9 +10,6 @@ import (
 	commonpb "github.com/sycophant-md/sycophant/cmd/syco/internal/proto/sycophant/common/v1"
 )
 
-// oneShotTurn starts `syco chat` with stdin, the fake acking its message
-// with message id msgID, and waits for its user message, then marks the
-// turn running. It returns the fake, the run, and the open stream.
 func oneShotTurn(t *testing.T, msgID string, stdin io.Reader) (*fakeGateway, *chatRun, *fakeStream) {
 	t.Helper()
 	f, _ := newClientEnv(t)
@@ -28,7 +21,6 @@ func oneShotTurn(t *testing.T, msgID string, stdin io.Reader) (*fakeGateway, *ch
 	return f, run, stream
 }
 
-// endTurn finishes the turn of msgID and waits for the command to return.
 func endTurn(t *testing.T, run *chatRun, stream *fakeStream, msgID string) {
 	t.Helper()
 	stream.push(turnStateFrame(msgID, commonpb.TurnState_TURN_STATE_IDLE))
@@ -41,7 +33,6 @@ func advertisesApproval(ingest *commonpb.ChannelStreamIngestRequest) bool {
 	return slices.Equal(ingest.GetSupportedMethods(), []string{approvalMethod})
 }
 
-// endlessYes is standard input that never ends: `y` lines, as `yes` writes.
 type endlessYes struct{ newline bool }
 
 func (e *endlessYes) Read(p []byte) (int, error) {
@@ -56,9 +47,6 @@ func (e *endlessYes) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// --- Prompt ---
-
-// The one-shot command and the TUI both show this prompt.
 func TestApprovalPromptStartsWithTheSubAgentPathBeforeTheTool(t *testing.T) {
 	const path = "sub/0a1b2c3d"
 	a, ok := toolApprovalOf(&commonpb.ServerRequest{
@@ -86,8 +74,6 @@ func TestApprovalPromptShowsControlCharactersInTheInputAsCarets(t *testing.T) {
 		t.Fatalf("prompt %q does not show the input's escape as ^[", p)
 	}
 }
-
-// --- One-shot ---
 
 func TestOneShotUserMessageAdvertisesOnlyRequestToolApproval(t *testing.T) {
 	f, run, stream := oneShotTurn(t, "msg-advertise-oneshot", strings.NewReader(""))
@@ -171,8 +157,6 @@ func TestOneShotWithEndlessYesInputApprovesEveryRequestAndReturnsWhenTheTurnEnds
 
 	endTurn(t, run, stream, msgID)
 }
-
-// --- TUI ---
 
 func TestTUIUserMessageAdvertisesOnlyRequestToolApproval(t *testing.T) {
 	f, _, _ := tuiTurn(t, "msg-advertise-tui")

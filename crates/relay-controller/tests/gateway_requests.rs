@@ -1,10 +1,3 @@
-//! Request validation and pass-through on the gateway, past authorization.
-//!
-//! Every request here is authenticated and authorized for real against the
-//! mock apiserver in `common::apiserver`, so each test exercises the check it
-//! names and not an earlier refusal. Forwarding tests dial the loopback mock
-//! harness in `common::harness`; the rest are refused before any dial.
-
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,30 +25,25 @@ use common::harness::{spawn_mock_harness, MockHarness, MOCK_CALL_ID};
 
 const ALICE_ROW: IdentityRow<'static> = ("user-alice", ALICE, "alpha,beta", &[]);
 
-/// Alice's token, allowed on alpha and beta.
 fn alice_on_alpha_and_beta() -> Arc<K8s> {
     K8s::with_token(ALICE_TOKEN, ALICE)
         .allow("ag-alpha", Some(ALICE))
         .allow("ag-beta", Some(ALICE))
 }
 
-/// The gateway with alice bound to alpha and beta; no harness answers.
 async fn service() -> (GatewayService, Arc<GatewayState>) {
     let state = state_for(&alice_on_alpha_and_beta(), &[ALICE_ROW]).await;
     (GatewayService::new(state.clone()), state)
 }
 
-/// The gateway with alice bound to alpha and beta, whose harness is `mock`.
 async fn service_on(mock: MockHarness) -> (GatewayService, Arc<GatewayState>) {
     let addr = spawn_mock_harness(mock).await;
     let state = state_with_harness(&alice_on_alpha_and_beta(), &[ALICE_ROW], addr).await;
     (GatewayService::new(state.clone()), state)
 }
 
-/// Mint a person channel stream for alice on alpha, as ChannelStreamReceive would.
 async fn alice_channel_stream(state: &GatewayState) -> String {
     let (tx, rx) = mpsc::channel(4);
-    // Keep the receiver alive so the channel stream stays deliverable.
     std::mem::forget(rx);
     state
         .mint_channel_stream(
@@ -92,8 +80,6 @@ fn result_response(result_json: &str) -> ClientResponse {
     }
 }
 
-// --- GetTurnState -------------------------------------------------------------
-
 #[tokio::test]
 async fn get_turn_state_returns_idle_for_an_agent_with_no_recorded_turn() {
     let (svc, _) = service().await;
@@ -103,7 +89,6 @@ async fn get_turn_state_returns_idle_for_an_agent_with_no_recorded_turn() {
         .unwrap()
         .into_inner();
     assert_eq!(resp.state, TurnState::Idle as i32);
-    // No phantom failure text.
     assert!(resp.reason.is_empty());
     assert!(resp.code.is_empty());
 }
@@ -132,17 +117,11 @@ async fn get_turn_state_reflects_recorded_failed_with_reason() {
     assert_eq!(resp.code, "13");
 }
 
-/// Only the harness sets turn state: alice's accepted message leaves the
-/// agent IDLE, and bob's open stream gets no turn-state frame from it. The
-/// turn state is the agent's: once the harness delivers WORKING for alice's
-/// message, bob, who reaches the agent, polls it and sees her turn as
-/// WORKING.
 #[tokio::test]
 async fn ingesting_a_message_changes_no_turn_state_and_the_turn_the_harness_sets_is_the_agents() {
     let state = alice_and_bob_on_alpha().await;
     let svc = GatewayService::new(state.clone());
     let mut bob = open_alpha_stream(&svc, BOB_TOKEN).await;
-    // The stream's replay of the idle agent.
     next_turn_state(&mut bob).await;
     let id = alice_channel_stream(&state).await;
     svc.channel_stream_ingest(bearer(
@@ -177,7 +156,6 @@ async fn ingesting_a_message_changes_no_turn_state_and_the_turn_the_harness_sets
     assert_eq!(bob_polls_alpha(&svc).await, TurnState::Working as i32);
 }
 
-/// The turn state bob reads when he polls alpha.
 async fn bob_polls_alpha(svc: &GatewayService) -> i32 {
     svc.get_turn_state(bearer(BOB_TOKEN, turn_state()))
         .await
@@ -186,7 +164,6 @@ async fn bob_polls_alpha(svc: &GatewayService) -> i32 {
         .state
 }
 
-/// Alice and bob, both reaching alpha, with no harness answering.
 async fn alice_and_bob_on_alpha() -> Arc<GatewayState> {
     state_for(&alice_and_bob_reach_alpha(), &ALICE_AND_BOB_ROWS).await
 }
@@ -202,7 +179,6 @@ fn alice_and_bob_reach_alpha() -> Arc<K8s> {
         .allow("ag-alpha", Some(BOB))
 }
 
-/// Open a person receive stream on alpha and take its ack.
 async fn open_alpha_stream(
     svc: &GatewayService,
     token: &str,
@@ -223,7 +199,6 @@ async fn open_alpha_stream(
     stream
 }
 
-/// The state of the next turn-state frame on `stream`.
 async fn next_turn_state(
     stream: &mut <GatewayService as RelayGateway>::ChannelStreamReceiveStream,
 ) -> TurnState {
@@ -270,9 +245,6 @@ async fn harness_delivers_event(state: &Arc<GatewayState>, event: TurnStateEvent
     internal.deliver_turn_state(delivery).await.unwrap();
 }
 
-/// Every person connected to the agent gets its turn start and end with the
-/// harness's message_id, and a stream opened mid-turn starts on WORKING
-/// rather than IDLE, with no message_id.
 #[tokio::test]
 async fn turn_state_reaches_every_stream_on_the_agent_and_a_stream_opened_mid_turn_replays_working()
 {
@@ -280,7 +252,6 @@ async fn turn_state_reaches_every_stream_on_the_agent_and_a_stream_opened_mid_tu
     let svc = GatewayService::new(state.clone());
     let mut alice = open_alpha_stream(&svc, ALICE_TOKEN).await;
     let mut bob = open_alpha_stream(&svc, BOB_TOKEN).await;
-    // Each stream's replay of the idle agent.
     next_turn_state(&mut alice).await;
     next_turn_state(&mut bob).await;
 
@@ -309,8 +280,6 @@ async fn turn_state_reaches_every_stream_on_the_agent_and_a_stream_opened_mid_tu
     assert_eq!(next_turn_state(&mut late).await, TurnState::Idle);
 }
 
-/// Authenticates every internal caller as the harness of a fixed agent,
-/// so `DeliverTurnState` reaches its handler without a kube client.
 struct FixedVerifier(&'static str);
 
 #[async_trait::async_trait]
@@ -320,9 +289,6 @@ impl shared::auth::TokenVerifier for FixedVerifier {
     }
 }
 
-/// The harness's terminal turn state replaces the WORKING it delivered at
-/// turn start: the next poll of the agent sees the terminal state, not
-/// WORKING.
 #[tokio::test]
 async fn get_turn_state_returns_the_terminal_state_the_harness_delivered() {
     let (svc, state) = service().await;
@@ -337,10 +303,6 @@ async fn get_turn_state_returns_the_terminal_state_the_harness_delivered() {
     assert_eq!(resp.state, TurnState::Cancelled as i32);
 }
 
-// --- The listener class -------------------------------------------------------
-
-/// A request that bypassed the per-listener layer carries no class and is
-/// refused, valid bearer or not.
 #[tokio::test]
 async fn get_turn_state_rejects_missing_extension() {
     let (svc, _) = service().await;
@@ -351,8 +313,6 @@ async fn get_turn_state_rejects_missing_extension() {
     assert_eq!(err.code(), tonic::Code::PermissionDenied);
     assert!(err.message().contains("listener class"), "{err:?}");
 }
-
-// --- ChannelStreamIngest ------------------------------------------------------------
 
 #[tokio::test]
 async fn channel_stream_ingest_rejects_unregistered_channel_stream() {
@@ -421,7 +381,6 @@ async fn channel_stream_ingest_rejects_both_payloads_or_an_empty_client_response
         "{err:?}"
     );
 
-    // A client_response carrying neither a result nor an error is malformed too.
     let err = svc
         .channel_stream_ingest(bearer(
             ALICE_TOKEN,
@@ -441,9 +400,6 @@ async fn channel_stream_ingest_rejects_both_payloads_or_an_empty_client_response
     );
 }
 
-/// A method advertised on an ingest becomes dispatchable to the channel stream;
-/// otherwise send_server_notification refuses it as unsupported. A later
-/// ingest with no supported_methods does not clobber it.
 #[tokio::test]
 async fn channel_stream_ingest_advertised_methods_persist_across_empty_ingests() {
     let (svc, state) = service().await;
@@ -461,7 +417,6 @@ async fn channel_stream_ingest_advertised_methods_persist_across_empty_ingests()
         "advertised method must be usable"
     );
 
-    // A later ingest carrying no supported_methods keeps the set advertised before.
     svc.channel_stream_ingest(bearer(
         ALICE_TOKEN,
         client_response(&id, result_response("{}")),
@@ -477,9 +432,6 @@ async fn channel_stream_ingest_advertised_methods_persist_across_empty_ingests()
     );
 }
 
-/// The relay stamps the sender itself: a sender the client writes is replaced
-/// by the subject the caller authenticated as, both on the message handed to
-/// the harness and on the take-back forwarded to it.
 #[tokio::test]
 async fn ingest_and_take_back_replace_a_client_sent_sender_with_the_callers_subject() {
     let seen_take_back: Arc<Mutex<Option<TakeBackMessageRequest>>> = Arc::default();
@@ -664,8 +616,6 @@ async fn the_relay_sends_only_the_callers_current_configured_display_name() {
     assert_eq!(listed.display_name, "");
 }
 
-// --- ChannelStreamReceive -----------------------------------------------------------
-
 #[tokio::test]
 async fn channel_stream_receive_emits_ack_then_idle_replay() {
     let (svc, _) = service().await;
@@ -692,10 +642,6 @@ async fn channel_stream_receive_emits_ack_then_idle_replay() {
     }
 }
 
-// --- Conversation history ----------------------------------------------------
-
-/// Bob, who reaches the agent, has his history request reach the harness
-/// unchanged.
 #[tokio::test]
 async fn get_conversation_history_reaches_the_harness_unchanged_for_any_subject_on_the_agent() {
     let seen_history: Arc<Mutex<Option<GetConversationHistoryRequest>>> = Arc::default();
@@ -716,9 +662,6 @@ async fn get_conversation_history_reaches_the_harness_unchanged_for_any_subject_
     assert_eq!(*seen_history.lock().unwrap(), Some(sent));
 }
 
-/// The relay replaces the sender and its name on clear, compact and a message
-/// to a sub-agent with the caller's subject and configured name. Every other
-/// field reaches the harness unchanged.
 #[tokio::test]
 async fn clear_compact_and_sub_agent_message_carry_the_callers_subject_and_configured_name() {
     let mock = MockHarness::default();
@@ -836,11 +779,6 @@ async fn list_read_log_and_stop_sub_agent_reach_the_harness_unchanged_and_return
     assert_eq!(*seen_stop.lock().unwrap(), Some(stop));
 }
 
-// --- Tool forwarding ----------------------------------------------------------
-
-/// On a tool call the relay replaces the sender and its name with the
-/// caller's subject and configured name. Every other field reaches the
-/// harness unchanged, and the harness's call_id comes back unaltered.
 #[tokio::test]
 async fn dispatch_tool_stamps_the_callers_sender_and_returns_harness_call_id() {
     let seen_dispatch: Arc<Mutex<Option<CallToolRequest>>> = Arc::default();
@@ -871,8 +809,6 @@ async fn dispatch_tool_stamps_the_callers_sender_and_returns_harness_call_id() {
     );
 }
 
-/// Result frames are relayed 1:1, in order, with no filtering, truncation,
-/// or reordering, and the await request itself reaches the harness untouched.
 #[tokio::test]
 async fn await_tool_result_streams_harness_frames_unmodified() {
     let frames = vec![
@@ -915,7 +851,6 @@ async fn await_tool_result_streams_harness_frames_unmodified() {
     assert_eq!(*seen_await.lock().unwrap(), Some(sent));
 }
 
-/// Cancel forwards on the call_id alone and reports the harness's answer.
 #[tokio::test]
 async fn cancel_tool_forwards_call_id_and_returns_harness_cancelled() {
     let seen_cancel: Arc<Mutex<Option<CancelToolRequest>>> = Arc::default();

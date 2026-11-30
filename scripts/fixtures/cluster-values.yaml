@@ -1,4 +1,3 @@
-# Every minute, so a deleted tenant is gone in minutes.
 reap:
   schedule: "* * * * *"
 selfService:

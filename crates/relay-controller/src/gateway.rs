@@ -1,26 +1,3 @@
-//! `RelayGateway` service — the per-request-review external surface.
-//!
-//! Every agent-scoped request names its agent; CancelTool resolves
-//! its agent from the call_id. Authorization is a Kubernetes review per
-//! request, keyed by the credential class the listener stamped:
-//!
-//! - **Person tokens** (app and terminal-client paths): the relay resolves
-//!   the caller's subject by TokenReview of the bearer.
-//! - **Channel tokens**: the relay authenticates the channel by a TokenReview
-//!   pinned to the channel audience, requires the channel's
-//!   ServiceAccount shape, resolves the reported sender through the identity
-//!   table.
-//!
-//! Either way the named agent is then checked with one
-//! SubjectAccessReview for the resolved subject, under the relay's own
-//! credential and in the relay's own namespace. The subject's live RBAC is
-//! the whole answer, so removing a RoleBinding cuts access on the very next
-//! request.
-//!
-//! Forwarding handlers keep no conversation state: the agent's one
-//! conversation lives in its harness, so they pass each call to the agent's
-//! harness.
-
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -50,30 +27,16 @@ use shared::auth::{
     serviceaccount_from_username, CHANNEL_RELAY_AUDIENCE,
 };
 
-/// Seconds to keep the channel stream's outbound side open after the client
-/// half-closes. Just under the 60s default gRPC client deadline.
 const CHANNEL_STREAM_DRAIN_SECS: u64 = 55;
 
-/// A channel ServiceAccount is named `ch-<channel>`; the channel is the
-/// SA name minus this prefix.
 const CHANNEL_SA_NAME_PREFIX: &str = "ch-";
 
-/// The authenticated identity one request runs under, stamped by the
-/// per-listener class layer. Handlers branch on the class only to pick the
-/// authorization path; the credential itself never reaches them.
 #[derive(Clone, Debug)]
 enum Caller {
-    /// A person token presented on the app/terminal-client listener.
     Person { subject: String },
-    /// A channel ServiceAccount token presented on the channel listener.
     Channel { channel: String },
 }
 
-/// Fires `unregister_channel_stream` after a drain delay when the held
-/// outbound stream is dropped. Used by `channel_stream_receive` to tie
-/// channel-stream registry lifetime to the gRPC response stream's lifetime
-/// instead of a wall-clock timer. The drain delay lets multi-frame
-/// outbound replies that were queued at the moment of drop finish.
 struct ChannelStreamDropGuard {
     state: Arc<GatewayState>,
     channel_stream_id: String,
@@ -94,10 +57,6 @@ impl Drop for ChannelStreamDropGuard {
     }
 }
 
-/// Wraps an outbound stream with a `ChannelStreamDropGuard`. When tonic drops
-/// the response stream (client disconnect or request cancellation), the
-/// guard's `Drop` schedules the drain-and-unregister task. While the
-/// stream is alive, the channel stream stays registered indefinitely.
 struct GuardedStream<S> {
     inner: S,
     _guard: ChannelStreamDropGuard,
@@ -114,13 +73,8 @@ impl<S: futures::Stream + Unpin> futures::Stream for GuardedStream<S> {
     }
 }
 
-/// A boxed outbound stream of `T` frames, the shape every streaming RPC
-/// returns.
 type BoxedStream<T> = std::pin::Pin<Box<dyn futures::Stream<Item = Result<T, Status>> + Send>>;
 
-/// One SubjectAccessReview for `subject` on `agent`'s harness Service in
-/// the relay's own namespace, submitted under the relay's own credential.
-/// A denied review is PermissionDenied.
 async fn review_reach(
     client: kube::Client,
     namespace: &str,
@@ -145,23 +99,17 @@ async fn review_reach(
     }
 }
 
-/// A channel's stream's sender handle, re-resolved before each item against
-/// the live identity table.
 struct HandleCheck {
     identity: Arc<tokio::sync::RwLock<crate::identity::IdentityTable>>,
     channel: String,
     sender: String,
 }
 
-/// The bearer token an open stream was admitted with, reviewed again before
-/// each item so the stream ends once the token expires or is revoked.
 struct TokenCheck {
     token: String,
     audience: Option<&'static str>,
 }
 
-/// The bearer token and audience a stream opened on `request` is re-reviewed
-/// with.
 #[allow(clippy::result_large_err)]
 fn token_check<T>(request: &Request<T>) -> Result<TokenCheck, Status> {
     let audience = match request.extensions().get::<ListenerClass>() {
@@ -183,11 +131,9 @@ fn denied_call() -> Status {
 }
 
 fn denied_sender() -> Status {
-    Status::permission_denied("sender has no operator handle binding")
+    Status::permission_denied("sender has no sysadmin handle binding")
 }
 
-/// Resolve a channel's reported sender to the subject its operator handle
-/// binding names in the live identity table.
 async fn resolve_sender(
     identity: &tokio::sync::RwLock<crate::identity::IdentityTable>,
     channel: &str,
@@ -201,8 +147,6 @@ async fn resolve_sender(
         .ok_or_else(denied_sender)
 }
 
-/// Require that a channel's sender still resolves to `subject`, the subject
-/// the channel stream was opened for.
 async fn require_sender(
     identity: &tokio::sync::RwLock<crate::identity::IdentityTable>,
     channel: &str,
@@ -216,7 +160,6 @@ async fn require_sender(
     }
 }
 
-/// Refuse a request that names no agent.
 #[allow(clippy::result_large_err)]
 fn require_agent(agent: &str) -> Result<(), Status> {
     if agent.is_empty() {
@@ -225,8 +168,6 @@ fn require_agent(agent: &str) -> Result<(), Status> {
     Ok(())
 }
 
-/// Extract the channel a channel ServiceAccount username names. `None`
-/// when the username is not a `ch-<channel>` SA of `namespace`.
 fn channel_from_service_account(username: &str, namespace: &str) -> Option<String> {
     serviceaccount_from_username(username)
         .and_then(|(ns, sa)| (ns == namespace).then_some(sa))
@@ -248,8 +189,6 @@ impl GatewayService {
             .ok_or_else(|| Status::unavailable("no kube client configured"))
     }
 
-    /// Authenticate the caller per the listener's stamped credential class
-    /// and return the verified identity the request runs under.
     async fn authenticate<T>(&self, request: &Request<T>) -> Result<Caller, Status> {
         let class = request
             .extensions()
@@ -266,9 +205,6 @@ impl GatewayService {
                 Ok(Caller::Person { subject })
             }
             ListenerClass::ChannelToken => {
-                // Audience-pinned TokenReview returning the raw username:
-                // the structural ch-<channel> check below, not an
-                // agent mapping, derives the channel.
                 let username =
                     review_token_username(&client, token, Some(CHANNEL_RELAY_AUDIENCE)).await?;
                 let namespace = self.state.namespace();
@@ -283,7 +219,6 @@ impl GatewayService {
         }
     }
 
-    /// The pooled harness client for `agent`.
     async fn harness(&self, agent: &str) -> Result<HarnessClient, Status> {
         self.state
             .harness_clients()
@@ -292,20 +227,10 @@ impl GatewayService {
             .map_err(|e| Status::unavailable(format!("harness unavailable: {e}")))
     }
 
-    /// The reach check for every path: a SubjectAccessReview carrying the
-    /// resolved subject and the relay's own namespace — never a
-    /// caller-supplied one — submitted under the relay's own credential.
     async fn reach(&self, subject: &str, agent: &str) -> Result<(), Status> {
         review_reach(self.kube_client()?, self.state.namespace(), subject, agent).await
     }
 
-    /// Wrap an open stream so it re-checks, before each item goes out,
-    /// everything that admitted it: the bearer token (a TokenReview), with a
-    /// [`HandleCheck`] that the channel sender's handle still resolves to the
-    /// subject, and the subject's reach (a SubjectAccessReview). Once any
-    /// fails, the stream ends with that status, so an expired token, a
-    /// removed RoleBinding, or a removed handle binding cuts a stream opened
-    /// before it on its next item, the same as it cuts the next request.
     #[allow(clippy::result_large_err)]
     fn reauthorized<T, S>(
         &self,
@@ -369,8 +294,6 @@ impl GatewayService {
             .to_string()
     }
 
-    /// Authenticate the caller and return its person subject. A channel
-    /// caller is refused.
     async fn person_subject<T>(&self, request: &Request<T>) -> Result<String, Status> {
         match self.authenticate(request).await? {
             Caller::Person { subject } => Ok(subject),
@@ -380,8 +303,6 @@ impl GatewayService {
         }
     }
 
-    /// Authorize the request's named agent for the verified person
-    /// caller and return its subject.
     async fn authorize_agent<T>(
         &self,
         request: &Request<T>,
@@ -402,10 +323,6 @@ impl GatewayService {
         Ok((subject, self.harness(agent).await?))
     }
 
-    /// Authorize a receive stream and resolve the subject it serves. A
-    /// person token is its own subject; a channel's sender resolves
-    /// through the operator's handle binding. Either way the named
-    /// agent is reviewed for that subject.
     async fn authorize_receive(
         &self,
         request: &Request<ChannelStreamReceiveRequest>,
@@ -442,8 +359,6 @@ impl GatewayService {
         Ok((opener, subject))
     }
 
-    /// Look up a dispatched call and refuse it unless `subject` dispatched
-    /// it. Returns the agent the call was dispatched to.
     async fn owned_call(&self, call_id: &str, subject: &str) -> Result<String, Status> {
         let (owner, agent) = self.state.dispatched_call(call_id).await.ok_or_else(|| {
             Status::not_found("call_id is not registered (call DispatchTool first)")
@@ -455,8 +370,6 @@ impl GatewayService {
     }
 }
 
-/// True when a `ClientResponse` delivery found no matching awaiter, so the
-/// handler should warn-log.
 fn warn_on_undelivered(delivered: bool) -> bool {
     !delivered
 }
@@ -528,8 +441,6 @@ impl RelayGateway for GatewayService {
             .as_mut()
             .take_back_message(TakeBackMessageRequest {
                 agent,
-                // The sender is the verified subject, never the client's
-                // value: a person takes back only their own message.
                 sender: subject,
             })
             .await
@@ -625,11 +536,6 @@ impl RelayGateway for GatewayService {
         &self,
         request: Request<ChannelStreamIngestRequest>,
     ) -> Result<Response<ChannelStreamIngestAck>, Status> {
-        // The channel_stream_id is server-minted and opaque; the registry maps it
-        // back to the subject and agent it was minted under, and the
-        // ingest re-runs the reach check so a revocation cuts a live
-        // channel stream's next message. Holding a channel_stream_id is not a credential:
-        // the caller must be the one who opened the channel stream.
         let caller = self.authenticate(&request).await?;
         let req = request.into_inner();
         if req.channel_stream_id.is_empty() {
@@ -660,9 +566,6 @@ impl RelayGateway for GatewayService {
                     sender,
                 },
             ) => {
-                // The handle is re-resolved on every message, like the
-                // reach review: a removed handle binding cuts an open
-                // channel stream on its next message.
                 if *channel != opener {
                     false
                 } else {
@@ -679,17 +582,12 @@ impl RelayGateway for GatewayService {
         }
         self.reach(&subject, &agent).await?;
 
-        // Capability set update is independent of the payload — clients
-        // re-advertise on every ingest so a device switch picks up the
-        // new renderer set immediately.
         if !req.supported_methods.is_empty() {
             self.state
                 .update_supported_methods(&req.channel_stream_id, req.supported_methods.clone())
                 .await;
         }
 
-        // Discriminate payload. Exactly one of user_message /
-        // client_response must be set.
         match (req.user_message, req.client_response) {
             (Some(_), Some(_)) => Err(Status::invalid_argument(
                 "ChannelStreamIngestRequest must carry exactly one of user_message or client_response",
@@ -698,13 +596,8 @@ impl RelayGateway for GatewayService {
                 "ChannelStreamIngestRequest must carry user_message or client_response",
             )),
             (Some(user_message), None) => {
-                // A fresh id per message, never accepted from the client:
-                // the harness echoes it on that turn's frames so a one-shot
-                // can tell its own turn from another person's.
                 let message_id = uuid::Uuid::new_v4().to_string();
                 let sender_name = self.display_name(&subject).await;
-                // The sender is the subject the channel stream is bound to,
-                // never the client's value.
                 self.state
                     .notify_subscriber(
                         &agent,
@@ -723,7 +616,6 @@ impl RelayGateway for GatewayService {
                 }))
             }
             (None, Some(cr)) => {
-                // Validate ClientResponse: exactly one of result_json / error.
                 let result_set = !cr.result_json.is_empty();
                 let error_set = cr.error.is_some();
                 if result_set && error_set {
@@ -741,8 +633,6 @@ impl RelayGateway for GatewayService {
                 } else {
                     crate::state::ServerRequestOutcome::Result(cr.result_json)
                 };
-                // Delivery to an unknown / expired request_id is benign
-                // (timeout already fired). Warn-log but do not error.
                 if warn_on_undelivered(
                     self.state
                         .deliver_client_response(&agent, &cr.request_id, outcome)
@@ -754,7 +644,6 @@ impl RelayGateway for GatewayService {
                         "channel_stream_ingest: ClientResponse for unknown/expired request_id"
                     );
                 }
-                // A ClientResponse is not a user message: no message_id.
                 Ok(Response::new(ChannelStreamIngestAck {
                     channel_stream_id: req.channel_stream_id,
                     message_id: String::new(),
@@ -782,9 +671,6 @@ impl RelayGateway for GatewayService {
         };
 
         let (tx, rx) = mpsc::channel(16);
-        // Mint the server-side channel_stream_id and bind it to the resolved
-        // subject and the authorized agent. The channel_hint is logged
-        // only.
         let channel_stream_id = self
             .state
             .mint_channel_stream(opener, subject.clone(), req.agent.clone(), tx.clone())
@@ -811,14 +697,9 @@ impl RelayGateway for GatewayService {
             );
         }
 
-        // Replay the agent's turn phase, then start the heartbeat.
         self.state.replay_turn_state(&channel_stream_id).await;
         self.state.spawn_heartbeat(&channel_stream_id).await;
 
-        // Tie unregister to the outbound stream's lifetime, not a
-        // wall-clock timer. The guard travels with the response stream;
-        // tonic drops the stream on client disconnect or cancellation,
-        // and only then is the drain-and-unregister task scheduled.
         let guard = ChannelStreamDropGuard {
             state: self.state.clone(),
             channel_stream_id: channel_stream_id.clone(),
@@ -852,8 +733,6 @@ impl RelayGateway for GatewayService {
             })
             .await?
             .into_inner();
-        // Pass-through, with the token and the subject's reach reviewed
-        // before each item.
         Ok(Response::new(
             self.reauthorized(upstream, token, &subject, &agent, None)?,
         ))
@@ -893,17 +772,12 @@ impl RelayGateway for GatewayService {
                 "AwaitToolResultRequest.call_id required",
             ));
         }
-        // Holding a call_id is not a credential: only the subject that
-        // dispatched the call, on the agent it was dispatched to, may
-        // read its result.
         let call_agent = self.owned_call(&req.call_id, &subject).await?;
         if call_agent != agent {
             return Err(denied_call());
         }
         let mut client = self.harness(&agent).await?;
         let upstream = client.as_mut().await_tool_result(req).await?.into_inner();
-        // Pass-through, with the token and the subject's reach reviewed
-        // before each item.
         Ok(Response::new(
             self.reauthorized(upstream, token, &subject, &agent, None)?,
         ))
@@ -913,11 +787,6 @@ impl RelayGateway for GatewayService {
         &self,
         request: Request<CancelToolRequest>,
     ) -> Result<Response<CancelToolResponse>, Status> {
-        // CancelTool carries no agent field: the harness mints the
-        // call_id and the relay records the (subject, agent) that
-        // dispatched it, so it resolves the call from its own registry,
-        // refuses a mismatched subject, and re-runs the reach
-        // check so a revocation cuts a live call's cancel too.
         let subject = self.person_subject(&request).await?;
         let req = request.into_inner();
         if req.call_id.is_empty() {

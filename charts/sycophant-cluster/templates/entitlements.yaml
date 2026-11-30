@@ -1,7 +1,4 @@
 {{- if include "sycophant.selfService" . }}
-# One entitlement record per tenant: a ConfigMap named after the tenant whose
-# `owner` key names the user allowed to create it. Only the writer below may
-# create records.
 apiVersion: v1
 kind: Namespace
 metadata:

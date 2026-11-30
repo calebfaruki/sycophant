@@ -24,7 +24,6 @@ spec:
         - name: harness-auth
           mountPath: /var/run/secrets/kubernetes.io/serviceaccount
           readOnly: true
-      # resources.limits intentionally omitted — agent VAP rejects.
       securityContext:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true

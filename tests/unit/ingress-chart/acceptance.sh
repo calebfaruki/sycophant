@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Offline: renders the ingress chart and the cluster chart's ingress binding,
-# and checks what each one emits. No cluster.
-#
-#   bash tests/unit/ingress-chart/acceptance.sh
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -40,8 +40,6 @@ tokio-stream = { workspace = true, features = ["net"] }
 relay-controller = { path = ".", features = ["test-fixtures"] }
 
 [features]
-# Exposes test-only constructors to the crate's integration tests. Unit tests
-# already see them via #[cfg(test)].
 test-fixtures = []
 
 [lints]

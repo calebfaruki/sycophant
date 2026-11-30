@@ -1,5 +1,3 @@
-// The helpers in this file drive the chat TUI in tests and read its screen.
-
 package cmd
 
 import (
@@ -19,9 +17,6 @@ import (
 	commonpb "github.com/sycophant-md/sycophant/cmd/syco/internal/proto/sycophant/common/v1"
 )
 
-// tuiDriver runs a TUI model without a terminal, the way the program would:
-// every command runs on its own goroutine and its message comes back to
-// Update on the test goroutine, one at a time.
 type tuiDriver struct {
 	t     *testing.T
 	model tea.Model
@@ -31,7 +26,6 @@ type tuiDriver struct {
 	quit  bool
 }
 
-// newTUIDriver drives m until the test ends.
 func newTUIDriver(t *testing.T, m tea.Model) *tuiDriver {
 	d := &tuiDriver{t: t, model: m, msgs: make(chan tea.Msg, 256), done: make(chan struct{})}
 	t.Cleanup(func() { close(d.done) })
@@ -71,13 +65,10 @@ func (d *tuiDriver) update(msg tea.Msg) {
 	d.run(cmd)
 }
 
-// view is the rendered view with ANSI escapes stripped.
 func (d *tuiDriver) view() string {
 	return ansi.Strip(d.model.View().Content)
 }
 
-// waitView feeds messages to the model until cond holds for its view, or
-// fails the test at the deadline.
 func (d *tuiDriver) waitView(desc string, deadline time.Time, cond func(view string) bool) {
 	d.t.Helper()
 	for {
@@ -96,8 +87,6 @@ func (d *tuiDriver) waitView(desc string, deadline time.Time, cond func(view str
 	}
 }
 
-// waitMsg feeds messages to the model until it has handled one for which
-// match holds.
 func (d *tuiDriver) waitMsg(desc string, timeout time.Duration, match func(tea.Msg) bool) {
 	d.t.Helper()
 	deadline := time.After(timeout)
@@ -114,8 +103,6 @@ func (d *tuiDriver) waitMsg(desc string, timeout time.Duration, match func(tea.M
 	}
 }
 
-// waitReload feeds the model its messages until the reload for the current
-// turn has landed.
 func (d *tuiDriver) waitReload(desc string) {
 	d.t.Helper()
 	d.waitMsg(desc, 5*time.Second, func(msg tea.Msg) bool {
@@ -131,7 +118,6 @@ func (d *tuiDriver) waitConnected() {
 	})
 }
 
-// waitIngests feeds messages to the model until the fake has seen n ingests.
 func (d *tuiDriver) waitIngests(n int) {
 	d.t.Helper()
 	d.waitView(fmt.Sprintf("%d ingests", n), time.Now().Add(5*time.Second), func(string) bool {
@@ -139,9 +125,6 @@ func (d *tuiDriver) waitIngests(n int) {
 	})
 }
 
-// waitCancel feeds the model its messages until the client sends CancelTurn.
-// Esc asks for a take-back first and cancels only when its answer, which the
-// model has to be fed, takes nothing.
 func (d *tuiDriver) waitCancel() *commonpb.CancelTurnRequest {
 	d.t.Helper()
 	deadline := time.After(5 * time.Second)
@@ -158,7 +141,6 @@ func (d *tuiDriver) waitCancel() *commonpb.CancelTurnRequest {
 	}
 }
 
-// settle feeds the model every message that arrives within dur.
 func (d *tuiDriver) settle(dur time.Duration) {
 	deadline := time.After(dur)
 	for {
@@ -171,8 +153,6 @@ func (d *tuiDriver) settle(dur time.Duration) {
 	}
 }
 
-// openTUI builds the model for the test profile on fake f, runs Init, and
-// sizes the window to show the whole transcript.
 func openTUI(t *testing.T, f *fakeGateway) *tuiDriver {
 	t.Helper()
 	cfgDir, p, token := testProfile(t)
@@ -198,7 +178,6 @@ func testProfile(t *testing.T) (cfgDir string, p *config.Profile, token string) 
 	return cfgDir, p, token
 }
 
-// connectedTUI opens the TUI and waits until it is connected.
 func connectedTUI(t *testing.T) (*fakeGateway, *tuiDriver, *fakeStream) {
 	t.Helper()
 	f, _ := newClientEnv(t)
@@ -208,8 +187,6 @@ func connectedTUI(t *testing.T) (*fakeGateway, *tuiDriver, *fakeStream) {
 	return f, d, stream
 }
 
-// startedTUI opens the TUI on a conversation holding one message, so the
-// transcript shows, and waits until that message is drawn.
 func startedTUI(t *testing.T, text string) (*fakeGateway, *tuiDriver, *fakeStream) {
 	t.Helper()
 	f, _ := newClientEnv(t)
@@ -223,8 +200,6 @@ func startedTUI(t *testing.T, text string) (*fakeGateway, *tuiDriver, *fakeStrea
 	return f, d, stream
 }
 
-// tuiTurn opens the TUI as connectedTUI does, sends a message, and marks
-// its turn (message msgID) running.
 func tuiTurn(t *testing.T, msgID string) (*fakeGateway, *tuiDriver, *fakeStream) {
 	t.Helper()
 	f, d, stream := connectedTUI(t)
@@ -233,8 +208,6 @@ func tuiTurn(t *testing.T, msgID string) (*fakeGateway, *tuiDriver, *fakeStream)
 	return f, d, stream
 }
 
-// finishTurn ends the running turn (message msgID) IDLE and waits for the
-// idle hint.
 func (d *tuiDriver) finishTurn(s *fakeStream, msgID string) {
 	d.t.Helper()
 	s.push(turnStateFrame(msgID, commonpb.TurnState_TURN_STATE_IDLE))
@@ -243,8 +216,6 @@ func (d *tuiDriver) finishTurn(s *fakeStream, msgID string) {
 	})
 }
 
-// startTurn starts the turn of message msgID and waits until it is working
-// and the reload it brings shows needle in the transcript.
 func (d *tuiDriver) startTurn(s *fakeStream, msgID, needle string) {
 	d.t.Helper()
 	s.push(turnStateFrame(msgID, commonpb.TurnState_TURN_STATE_WORKING))
@@ -254,13 +225,10 @@ func (d *tuiDriver) startTurn(s *fakeStream, msgID, needle string) {
 	})
 }
 
-// fastRetries makes each second of a reconnect wait last a millisecond.
 func (d *tuiDriver) fastRetries() {
 	d.model.(*tuiModel).retryTick = time.Millisecond
 }
 
-// dropAndReconnect ends s and waits until the TUI has dropped and
-// reconnected on a new stream.
 func (d *tuiDriver) dropAndReconnect(s *fakeStream) {
 	d.t.Helper()
 	d.fastRetries()
@@ -274,7 +242,6 @@ func (d *tuiDriver) dropAndReconnect(s *fakeStream) {
 	d.f.nextStream(d.t, time.Second)
 }
 
-// transcript is the view above the panel.
 func (d *tuiDriver) transcript() string { return strings.Join(d.transcriptLines(), "\n") }
 
 func (d *tuiDriver) transcriptLines() []string {
@@ -282,8 +249,6 @@ func (d *tuiDriver) transcriptLines() []string {
 	return lines[:panelTop(d.t, lines)]
 }
 
-// hasSentPanel reports whether the transcript shows text as a row of a
-// sent message's panel.
 func (d *tuiDriver) hasSentPanel(text string) bool {
 	for _, l := range d.transcriptLines() {
 		if isPanelRow(l) && panelRowText(l) == text {
@@ -297,8 +262,6 @@ func (d *tuiDriver) inputValue() string {
 	return d.model.(*tuiModel).input.Value()
 }
 
-// panelTop is the index of the panel's first row (its top padding) in the
-// view's lines: the first row of the bottom block drawn with the bar.
 func panelTop(t *testing.T, lines []string) int {
 	t.Helper()
 	top := -1
@@ -315,7 +278,6 @@ func panelTop(t *testing.T, lines []string) int {
 	return top
 }
 
-// panelEdge is the index of the panel's bottom edge row.
 func panelEdge(t *testing.T, lines []string) int {
 	t.Helper()
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -327,15 +289,12 @@ func panelEdge(t *testing.T, lines []string) int {
 	return -1
 }
 
-// panelText is a panel row without its bar and padding.
 func panelText(row string) string {
 	return strings.TrimSpace(strings.TrimPrefix(strings.TrimLeft(row, " "), "┃"))
 }
 
 func isPanelRow(line string) bool { return strings.HasPrefix(line, "┃") }
 
-// panelRowText is a message panel row's text: after the bar and its two
-// blanks, trailing blanks dropped.
 func panelRowText(line string) string {
 	return strings.TrimRight(strings.TrimPrefix(strings.TrimPrefix(line, "┃"), "  "), " ")
 }
@@ -358,7 +317,6 @@ func rowIndex(lines []string, s string) int {
 	return -1
 }
 
-// footer is the line under the panel.
 func (d *tuiDriver) footer() string {
 	lines := strings.Split(d.view(), "\n")
 	return strings.TrimSpace(lines[panelEdge(d.t, lines)+1])
@@ -366,8 +324,6 @@ func (d *tuiDriver) footer() string {
 
 var footerGapRe = regexp.MustCompile(` {2,}`)
 
-// footerParts splits the line under the panel into its status (left) and
-// key hints (right), which a run of blanks separates.
 func (d *tuiDriver) footerParts() (left, hints string) {
 	parts := footerGapRe.Split(d.footer(), 2)
 	if len(parts) == 2 {
@@ -381,7 +337,6 @@ func (d *tuiDriver) footerLeft() string {
 	return left
 }
 
-// rawLineWith is the first line of the styled view whose text holds s.
 func (d *tuiDriver) rawLineWith(s string) string {
 	for _, l := range strings.Split(d.model.View().Content, "\n") {
 		if strings.Contains(ansi.Strip(l), s) {
@@ -391,8 +346,6 @@ func (d *tuiDriver) rawLineWith(s string) string {
 	return ""
 }
 
-// speakerAbove is the line right above the message panel that shows text,
-// trimmed, or "" when text shows on no panel row.
 func speakerAbove(lines []string, text string) string {
 	at := -1
 	for i, l := range lines {
@@ -413,7 +366,6 @@ func speakerAbove(lines []string, text string) string {
 	return strings.TrimSpace(lines[at-1])
 }
 
-// logoRows are the logo's rows without trailing blanks.
 func logoRows() []string {
 	rows := strings.Split(logo, "\n")
 	for i, r := range rows {
@@ -432,9 +384,6 @@ func logoAt(lines []string) int {
 	return -1
 }
 
-// barStarts reports whether the raw view's input panel rows (the bottom
-// block of rows drawn with the bar; message panels in the transcript keep
-// the accent) all start with the bar drawn in c.
 func barStarts(view string, c color.Color) bool {
 	lines := strings.Split(view, "\n")
 	want := panelBar(c)
@@ -473,7 +422,6 @@ func keyText(text string) tea.KeyPressMsg {
 	return tea.KeyPressMsg{Code: code, Text: text}
 }
 
-// keyPress is the press of a key that types nothing, such as Enter or Up.
 func keyPress(code rune, mod ...tea.KeyMod) tea.KeyPressMsg {
 	k := tea.KeyPressMsg{Code: code}
 	for _, m := range mod {
@@ -482,8 +430,6 @@ func keyPress(code rune, mod ...tea.KeyMod) tea.KeyPressMsg {
 	return k
 }
 
-// send types text into the input and presses Enter once the TUI is
-// connected, then waits until the gateway has the message.
 func (d *tuiDriver) send(text string) {
 	d.t.Helper()
 	d.waitConnected()
@@ -491,7 +437,6 @@ func (d *tuiDriver) send(text string) {
 	d.enter()
 }
 
-// enter presses Enter and waits until the gateway has the message.
 func (d *tuiDriver) enter() {
 	d.t.Helper()
 	n := len(d.f.ingestLog())
@@ -499,8 +444,6 @@ func (d *tuiDriver) enter() {
 	d.waitIngests(n + 1)
 }
 
-// typeEnter types text into the input and presses Enter without waiting
-// for anything.
 func (d *tuiDriver) typeEnter(text string) {
 	d.update(keyText(text))
 	d.update(keyPress(tea.KeyEnter))
@@ -535,7 +478,6 @@ func isServerRequestFrame(msg tea.Msg) bool {
 	return ok && fm.frame.GetServerRequest() != nil
 }
 
-// assertAnswer checks one answer: its request id and its approval.
 func assertAnswer(t *testing.T, ingest *commonpb.ChannelStreamIngestRequest, requestID string, approved bool) {
 	t.Helper()
 	if got := ingest.GetClientResponse().GetRequestId(); got != requestID {
@@ -546,8 +488,6 @@ func assertAnswer(t *testing.T, ingest *commonpb.ChannelStreamIngestRequest, req
 	}
 }
 
-// approvedOf is the answer a ClientResponse ingest carries. Its result_json
-// must be exactly an object holding a boolean approved.
 func approvedOf(t *testing.T, ingest *commonpb.ChannelStreamIngestRequest) bool {
 	t.Helper()
 	var got map[string]any

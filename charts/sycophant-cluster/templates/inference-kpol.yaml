@@ -1,7 +1,3 @@
-{{- /*
-The inference lifecycle: the provision-inference installer and its grant, the
-uninstall-inference reactor on a reap command.
-*/}}
 {{- if include "sycophant.renderKyverno" . }}
 ---
 {{ include "sycophant.provisionInstaller" (dict "ctx" $ "kind" "inference") }}

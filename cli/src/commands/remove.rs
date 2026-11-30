@@ -1,12 +1,9 @@
 use crate::commands::command;
 use crate::commands::common::{ok, wait_for};
-use crate::commands::operator::Operator;
+use crate::commands::sysadmin::Sysadmin;
 use crate::runner::{run_output, run_silent};
 use crate::scope::Scope;
 
-/// `sycoadm tenant remove <name>` — remove a tenant completely, including its
-/// PVCs and data. Irreversible. Suspends with a zero-day keepalive, so Kyverno
-/// deletes the namespace, its PVCs, Secrets, and releases.
 pub(crate) fn run(scope: &Scope) -> Result<(), String> {
     let ns = scope.release_name()?;
     if !run_silent("kubectl", &["get", "namespace", &ns]) {
@@ -15,7 +12,7 @@ pub(crate) fn run(scope: &Scope) -> Result<(), String> {
     }
 
     eprintln!("Removing tenant '{ns}' (workloads + data)...");
-    command::suspend(&Operator::login(&scope.oidc_dir())?, &ns, "0")?;
+    command::suspend(&Sysadmin::login(&scope.oidc_dir())?, &ns, "0")?;
     wait_for("cleanup label set on the tenant namespace", 120, || {
         run_output(
             "kubectl",

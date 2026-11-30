@@ -1,4 +1,3 @@
-# Admitted: the parent's workspace volume and the sub-agent's own Secret.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -29,7 +28,6 @@ spec:
                   name: sub-secret
                   key: t
 ---
-# Denied: a sub-agent has no workspace volume of its own.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -51,7 +49,6 @@ spec:
         - name: runtime
           image: registry.k8s.io/pause:3.9
 ---
-# Denied: the parent's Secret is not the sub-agent's.
 apiVersion: batch/v1
 kind: Job
 metadata:

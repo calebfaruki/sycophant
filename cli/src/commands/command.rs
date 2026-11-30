@@ -1,52 +1,32 @@
-//! Commands: the ConfigMaps the cluster's reactors act on, rendered from the
-//! embedded `sycophant-commands` chart. Each is written under the operator's
-//! IdP token. A provision command stamps a single-shot
-//! `provision-<kind>-<uid10>` installer Job in sycophant-system, and a reap
-//! command an `uninstall-<kind>-<uid10>` Job; each deletes its command once it
-//! succeeds.
-//!
-//! Names: a tenant is `tenant-<10hex>`, the first ten hex of sha256(owner +
-//! "\n" + chosen name); its Namespace records the owner and the chosen name,
-//! and sycoadm finds an existing tenant by those, never by recomputing the hash.
-
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::cli::Values;
 use crate::commands::common::{ok, wait_for};
 use crate::commands::instructions;
-use crate::commands::operator::{self, Operator, OperatorKube};
+use crate::commands::sysadmin::{self, Sysadmin, SysadminKube};
 use crate::runner::{run_output, run_stdin, run_stdin_bytes};
 use crate::scope::Scope;
 
 pub(crate) const SYSTEM_NS: &str = "sycophant-system";
 const TENANT_NS_PREFIX: &str = "tenant-";
-// A leftover command is deleted before its replacement is created.
 pub(crate) const COMMAND_WRITER_VERBS: &str = "create,delete";
 
-/// The namespace of tenant `name`.
 fn tenant_ns(name: &str) -> String {
     format!("{TENANT_NS_PREFIX}{name}")
 }
 
-/// The first ten hex of a uid, which the reactor names a command's installer
-/// objects with.
 pub(crate) fn uid10(uid: &str) -> String {
     uid.replace('-', "").chars().take(10).collect()
 }
 
-/// The bare tenant token: the namespace minus the `tenant-` prefix the
-/// provision reactor composes.
 pub(crate) fn tenant_token(ns: &str) -> Result<&str, String> {
     ns.strip_prefix(TENANT_NS_PREFIX)
         .filter(|t| !t.is_empty())
         .ok_or_else(|| format!("tenant namespace must be {TENANT_NS_PREFIX}<name>, got {ns}"))
 }
 
-/// The annotation a per-target command carries its full target in, and a
-/// tenant Namespace its chosen name.
 pub(crate) const TARGET_ANNOTATION: &str = "sycophant.md/target";
-/// The annotation a tenant Namespace records its owner's identity in.
 pub(crate) const OWNER_ANNOTATION: &str = "sycophant.md/owner";
 pub(crate) const TENANT_SELECTOR: &str = "app.kubernetes.io/part-of=sycophant-tenant";
 
@@ -68,9 +48,6 @@ fn ns_name(ns: &Value) -> &str {
     ns["metadata"]["name"].as_str().unwrap_or_default()
 }
 
-/// The namespace of `owner`'s existing tenant named `target`, read back from
-/// the `kubectl get namespaces -o json` list `list` by its owner and target
-/// annotations. Two namespaces for one tenant is an error.
 fn existing_tenant_ns(list: &Value, owner: &str, target: &str) -> Result<Option<String>, String> {
     let found: Vec<&str> = list["items"]
         .as_array()
@@ -105,11 +82,6 @@ pub(crate) fn tenant_namespaces() -> Result<Value, String> {
     serde_json::from_str(&out).map_err(|e| format!("tenant namespace list is not JSON: {e}"))
 }
 
-/// The namespace of the existing tenant `tenant` names on the command line:
-/// its namespace `tenant-<10hex>` or bare hash as written, else the chosen
-/// name, matched on the Namespace's sycophant.md/target (and on its owner
-/// when `owner` is given and owns one by that name). A name more than one
-/// owner chose must be given as the namespace.
 pub(crate) fn find_tenant_ns(tenant: &str, owner: Option<&str>) -> Result<String, String> {
     find_tenant_ns_in(&tenant_namespaces()?, tenant, owner)
 }
@@ -141,8 +113,6 @@ fn find_tenant_ns_in(list: &Value, tenant: &str, owner: Option<&str>) -> Result<
     }
 }
 
-/// Render `templates/<template>.yaml` from the commands chart this binary embeds,
-/// with `args` supplying the values (`-f <file>` and `--set-string`).
 pub(crate) fn render(template: &str, args: &[&str]) -> Result<String, String> {
     let chart = crate::sync::extract_commands_chart(&Scope::global()?)?;
     let chart = chart.to_string_lossy();
@@ -152,9 +122,7 @@ pub(crate) fn render(template: &str, args: &[&str]) -> Result<String, String> {
     run_output("helm", &argv)
 }
 
-/// Write `manifest` as the operator, clearing any leftover command of the same
-/// name first, and return the new command's uid. A rejection fails here.
-fn write(kube: &OperatorKube, manifest: &str) -> Result<String, String> {
+fn write(kube: &SysadminKube, manifest: &str) -> Result<String, String> {
     let kc = kube.path();
     run_stdin(
         "kubectl",
@@ -184,7 +152,6 @@ fn write(kube: &OperatorKube, manifest: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&uid).trim().to_string())
 }
 
-/// Done, still running, or failed, from a Job's `.status`.
 pub(crate) fn job_state(status: &Value) -> Result<bool, String> {
     let failed = status["conditions"]
         .as_array()
@@ -197,16 +164,12 @@ pub(crate) fn job_state(status: &Value) -> Result<bool, String> {
     Ok(status["succeeded"].as_i64() == Some(1))
 }
 
-/// Apply a `kind` provision command manifest as the operator and wait for the installer
-/// Job its uid names.
-pub(crate) fn apply(op: &Operator, kind: &str, manifest: &str) -> Result<(), String> {
+pub(crate) fn apply(op: &Sysadmin, kind: &str, manifest: &str) -> Result<(), String> {
     let uid = write(&op.kubeconfig()?, manifest)?;
     wait_job(&format!("provision-{kind}-{}", uid10(&uid)), "provision")
 }
 
-/// Render and write the `reap-<kind>-…` command into tenant `tenant` as the
-/// operator, and wait for the uninstall Job its uid names.
-fn reap(op: &Operator, kind: &str, key: &str, value: &str, tenant: &str) -> Result<(), String> {
+fn reap(op: &Sysadmin, kind: &str, key: &str, value: &str, tenant: &str) -> Result<(), String> {
     let kube = op.kubeconfig()?;
     let ns = find_tenant_ns(tenant, Some(kube.identity.as_str()))?;
     let manifest = render(
@@ -222,8 +185,6 @@ fn reap(op: &Operator, kind: &str, key: &str, value: &str, tenant: &str) -> Resu
     wait_job(&format!("uninstall-{kind}-{}", uid10(&uid)), "reap")
 }
 
-/// Poll Job `job` in sycophant-system, run for a `verb` command, until it
-/// succeeds or fails.
 fn wait_job(job: &str, verb: &str) -> Result<(), String> {
     ok(&format!("{verb} command written; waiting on Job {job}"));
     let mut failure = None;
@@ -254,15 +215,9 @@ fn wait_job(job: &str, verb: &str) -> Result<(), String> {
     failure.map_or(Ok(()), Err)
 }
 
-/// `sycoadm <kind> up -f <values.yaml>`: render the kind's provision command from
-/// the values, write it, and wait for its installer.
 pub(crate) fn up(kind: &str, values: &Values) -> Result<(), String> {
     let mut args = values.helm_args();
 
-    // Local images referenced in the values are pushed to the in-cluster
-    // registry and rewritten to in-cluster references — the
-    // distribution-agnostic path that works on any cluster with a registry,
-    // not just k3d image import.
     let (overrides, extra) = match kind {
         "inference" => (push_inference_images(values)?, None),
         "toolset" => push_toolset_image(values)?,
@@ -279,10 +234,8 @@ pub(crate) fn up(kind: &str, values: &Values) -> Result<(), String> {
 
     let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
     let manifest = render(&format!("{kind}-provision"), &args)?;
-    let op = Operator::login(&Scope::global()?.oidc_dir())?;
+    let op = Sysadmin::login(&Scope::global()?.oidc_dir())?;
 
-    // The values name the tenant as its owner chose it; the command lands in
-    // the namespace that tenant's annotations resolve to, tenant-<10hex>.
     let named = manifest_namespace(&manifest).ok_or_else(|| {
         format!("the rendered {kind} command names no namespace; set {kind}.tenant")
     })?;
@@ -292,8 +245,6 @@ pub(crate) fn up(kind: &str, values: &Values) -> Result<(), String> {
     args.extend(["--set-string", tenant_arg.as_str()]);
     let manifest = render(&format!("{kind}-provision"), &args)?;
 
-    // The channel needs a headscale pre-auth key to join the tailnet.
-    // Mint it before the provisioner Job runs so the channel pod can start.
     if kind == "channel" {
         mint_channel_authkey(&ns)?;
     }
@@ -301,10 +252,6 @@ pub(crate) fn up(kind: &str, values: &Values) -> Result<(), String> {
     apply(&op, kind, &manifest)
 }
 
-/// Read the values files, find `inference.server.image` and
-/// `inference.server.weights`, push each to the in-cluster registry, and return
-/// the `--set-string` overrides that rewrite them to the in-cluster references.
-/// A remote model has no `server` block and nothing to push.
 fn push_inference_images(values: &Values) -> Result<Vec<(String, String)>, String> {
     let merged = merge_values(values)?;
 
@@ -322,9 +269,8 @@ fn push_inference_images(values: &Values) -> Result<Vec<(String, String)>, Strin
             .get(field)
             .and_then(|v| v.as_str())
             .ok_or_else(|| format!("inference.server.{field} not found in values"))?;
-        // Only push local images (no registry prefix or digest).
         if local.contains('/') || local.contains('@') {
-            continue; // already a registry reference
+            continue;
         }
         let pinned = crate::commands::registry::push_local_image(local)?;
         overrides.push((format!("inference.server.{field}"), pinned));
@@ -332,14 +278,8 @@ fn push_inference_images(values: &Values) -> Result<Vec<(String, String)>, Strin
     Ok(overrides)
 }
 
-/// `--set-string` overrides plus an optional extra values file for helm.
-type HelmOverrides = (Vec<(String, String)>, Option<operator::TempFile>);
+type HelmOverrides = (Vec<(String, String)>, Option<sysadmin::TempFile>);
 
-/// Read the values files, find `toolset.image`, push it to the in-cluster
-/// registry, and return the `--set-string` override for the in-cluster
-/// reference plus a temp values file carrying the image's
-/// `md.sycophant.tools` label as `toolset.tools` (a YAML map, since the
-/// values contain spaces/commas that break `--set-string`).
 fn push_toolset_image(values: &Values) -> Result<HelmOverrides, String> {
     let merged = merge_values(values)?;
 
@@ -353,17 +293,12 @@ fn push_toolset_image(values: &Values) -> Result<HelmOverrides, String> {
         .and_then(|v| v.as_str())
         .ok_or("toolset.image not found in values")?;
 
-    // Already a registry reference — nothing to push.
     if local.contains('/') || local.contains('@') {
         return Ok((Vec::new(), None));
     }
 
     let pinned = crate::commands::registry::push_local_image(local)?;
 
-    // Read the image's md.sycophant.tools label (one-line JSON) and write it
-    // as a temp YAML values file under toolset.tools, since the helm template
-    // ranges over .tools as a map and the values contain characters that
-    // break --set-string.
     let tools_json = crate::runner::run_output(
         "docker",
         &[
@@ -400,12 +335,10 @@ fn push_toolset_image(values: &Values) -> Result<HelmOverrides, String> {
     let yaml = serde_yaml::to_string(&serde_yaml::Value::Mapping(doc))
         .map_err(|e| format!("serialize tools values: {e}"))?;
 
-    let tmp = operator::TempFile::new("yaml", &yaml)?;
+    let tmp = sysadmin::TempFile::new("yaml", &yaml)?;
     Ok((overrides, Some(tmp)))
 }
 
-/// Merge all values files (later files override earlier, matching helm) into a
-/// single top-level mapping.
 fn merge_values(
     values: &Values,
 ) -> Result<std::collections::BTreeMap<String, serde_yaml::Value>, String> {
@@ -428,23 +361,17 @@ fn merge_values(
     Ok(merged)
 }
 
-/// `sycoadm <kind> down <name> --tenant <t>`: write the reap command and wait for
-/// its uninstall.
 pub(crate) fn down(kind: &str, name: &str, tenant: &str) -> Result<(), String> {
-    let op = Operator::login(&Scope::global()?.oidc_dir())?;
+    let op = Sysadmin::login(&Scope::global()?.oidc_dir())?;
     reap(&op, kind, "name", name, tenant)
 }
 
-/// `sycoadm user down <subject> --tenant <t>`: write the user's reap command
-/// and wait for its uninstall.
 pub(crate) fn user_down(subject: &str, tenant: &str) -> Result<(), String> {
-    let op = Operator::login(&Scope::global()?.oidc_dir())?;
+    let op = Sysadmin::login(&Scope::global()?.oidc_dir())?;
     reap(&op, "user", "subject", subject, tenant)
 }
 
-/// Write the suspend command into tenant namespace `ns`. The tenant scales to
-/// zero and the cluster deletes it `keepalive` days on.
-pub(crate) fn suspend(op: &Operator, ns: &str, keepalive: &str) -> Result<(), String> {
+pub(crate) fn suspend(op: &Sysadmin, ns: &str, keepalive: &str) -> Result<(), String> {
     let name = format!("tenant.hash={}", tenant_token(ns)?);
     let keep = format!("tenant.keepalive={keepalive}");
     let manifest = render(
@@ -452,19 +379,17 @@ pub(crate) fn suspend(op: &Operator, ns: &str, keepalive: &str) -> Result<(), St
         &["--set-string", &name, "--set-string", &keep],
     )?;
     let kube = op.kubeconfig()?;
-    operator::grant_command_writer(ns, COMMAND_WRITER_VERBS, &kube.identity)?;
+    sysadmin::grant_command_writer(ns, COMMAND_WRITER_VERBS, &kube.identity)?;
     write(&kube, &manifest)?;
     ok(&format!("suspend-tenant command written in {ns}"));
     Ok(())
 }
 
-/// Extract the target namespace from a rendered provision command manifest.
 fn manifest_namespace(manifest: &str) -> Option<String> {
     let doc: serde_yaml::Value = serde_yaml::from_str(manifest).ok()?;
     doc["metadata"]["namespace"].as_str().map(|s| s.to_string())
 }
 
-/// Mint a headscale pre-auth key for the channel and store it as a Secret.
 fn mint_channel_authkey(ns: &str) -> Result<(), String> {
     use crate::runner::run_passthrough;
     run_passthrough("sh", &["-c", &format!(
@@ -496,9 +421,7 @@ mod tests {
         assert_eq!(uid10("0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"), "0a1b2c3d4e");
     }
 
-    // Tenant names. Expected hashes are `shasum -a 256 | cut -c1-10`
-    // of the exact bytes, so these pin the byte layout, not just the shape.
-    const OP: &str = "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#operator";
+    const OP: &str = "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#sysadmin";
     const ALICE: &str = "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#alice";
 
     fn ns(name: &str, owner: &str, target: &str) -> Value {
@@ -508,11 +431,9 @@ mod tests {
 
     #[test]
     fn tenant_hash_is_sha256_of_owner_newline_name_first_ten_hex() {
-        assert_eq!(tenant_hash(OP, "acme"), "8f6fc2b2f4");
-        assert_eq!(tenant_hash(OP, "Default"), "e07ba6258f");
-        // The chosen name is hashed byte for byte: case and spaces kept.
-        assert_eq!(tenant_hash(OP, "Hello World"), "d5f1e46399");
-        // Two owners choosing one name get two tenants.
+        assert_eq!(tenant_hash(OP, "acme"), "b882bba5a1");
+        assert_eq!(tenant_hash(OP, "Default"), "6fbeeed656");
+        assert_eq!(tenant_hash(OP, "Hello World"), "c4600f7cd3");
         assert_eq!(tenant_hash(ALICE, "acme"), "10cc12a007");
     }
 
@@ -554,7 +475,7 @@ mod tests {
         );
         assert_eq!(
             resolve_tenant_ns(&list, OP, "Default").unwrap(),
-            "tenant-e07ba6258f"
+            "tenant-6fbeeed656"
         );
         assert_eq!(
             resolve_tenant_ns(&json!({"items": []}), ALICE, "acme").unwrap(),
@@ -587,15 +508,12 @@ mod tests {
 
     #[test]
     fn job_state_is_done_on_success_err_on_failure_else_pending() {
-        // done
         assert_eq!(job_state(&json!({"succeeded": 1})), Ok(true));
-        // failed
         assert!(job_state(&json!({
             "failed": 1,
             "conditions": [{"type": "Failed", "status": "True"}],
         }))
         .is_err());
-        // pending
         assert_eq!(job_state(&json!({"active": 1})), Ok(false));
         assert_eq!(
             job_state(&json!({"conditions": [{"type": "Failed", "status": "False"}]})),

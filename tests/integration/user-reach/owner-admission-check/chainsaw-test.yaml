@@ -22,7 +22,7 @@ spec:
                 value: ($tenant_ns)
             content: |
               . ../../../self-service/lib.sh
-              OWNER=$(user operator)
+              OWNER=$(user sysadmin)
               cat <<EOF | kubectl apply -f -
               apiVersion: v1
               kind: Namespace
@@ -55,7 +55,7 @@ spec:
               ISSUER=$(helm get values sycophant -n sycophant-system --all -o json | jq -r .idp.issuer)
               # Owner gets configmap create
               kubectl create role owner-writer -n "$TENANT_NS" --verb=create --resource=configmaps
-              kubectl create rolebinding owner-writer -n "$TENANT_NS" --role=owner-writer --user="${ISSUER}#operator"
+              kubectl create rolebinding owner-writer -n "$TENANT_NS" --role=owner-writer --user="${ISSUER}#sysadmin"
               # Non-owner also gets configmap create
               kubectl create rolebinding nonowner-writer -n "$TENANT_NS" --role=owner-writer --user="${ISSUER}#mallory"
       cleanup:
@@ -76,7 +76,7 @@ spec:
             content: |
               . ../../../self-service/lib.sh
               labelled_command provision-agent ownertest toolsets=stdlib model=a \
-                | kubectl create -n "$TENANT_NS" --as="$(user operator)" -f - >/dev/null
+                | kubectl create -n "$TENANT_NS" --as="$(user sysadmin)" -f - >/dev/null
               kubectl delete configmap "provision-agent-$(hex10 ownertest)" -n "$TENANT_NS" --ignore-not-found >/dev/null
               true
     - name: nonowner-denied-agent-and-instructions-commands

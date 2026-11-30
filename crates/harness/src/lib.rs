@@ -37,25 +37,14 @@ use shared::toolset::ToolsetConfig;
 use tokio::sync::RwLock;
 use tonic::transport::Server;
 
-/// The conversation root, a directory on the per-agent conversation PVC.
-/// `conversation.log` and `execution.json` sit side by side under it.
 const CONVERSATION_DIR: &str = "/var/lib/harness/conversations";
 
 const HEALTHZ_PORT: u16 = 8080;
-/// The relay-facing HarnessControl port. NetworkPolicy admits relay-ctrl alone
-/// to it.
 const RELAY_FORWARD_PORT: u16 = 9091;
-/// The port a dispatch serves `DispatchLink` on. NetworkPolicy admits the
-/// parent agent's harness alone to it.
 const DISPATCH_LINK_PORT: u16 = 9092;
 
-/// The port every capability-job pod serves its `ToolJob` gRPC server on. The
-/// harness dials it, the per-agent headless Service publishes it, and the
-/// pod readiness probe gates the per-pod A record on it.
 const TOOL_JOB_PORT: u16 = 9090;
 
-/// Boot-time writability guard for a log root. Fails boot if the dir cannot
-/// be created or written.
 fn probe_dir_writable(dir: &std::path::Path) -> Result<(), String> {
     std::fs::create_dir_all(dir)
         .map_err(|e| format!("create conversation-log dir {}: {e}", dir.display()))?;
@@ -70,7 +59,6 @@ fn probe_dir_writable(dir: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// A sub-agent's mandate, sent by its parent agent. An agent has none.
 pub(crate) fn mandate_source(config: &HarnessConfig) -> Option<MandateSource> {
     match &config.mode {
         Mode::Dispatch {
@@ -89,17 +77,12 @@ pub(crate) fn mandate_source(config: &HarnessConfig) -> Option<MandateSource> {
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = HarnessConfig::from_env().map_err(|e| format!("config error: {e}"))?;
 
-    // The agent state is rebuilt from the PVC at boot, so a restart keeps
-    // the conversation.
     let conversation_dir = PathBuf::from(CONVERSATION_DIR);
     probe_dir_writable(&conversation_dir)?;
     conversation::write_logrotate_conf(&conversation_dir, config.archives)?;
     let agent_state = Arc::new(AgentState::open(conversation_dir.clone(), config.archives).await?);
     tracing::info!(dir = %conversation_dir.display(), "conversation store ready");
 
-    // In-process instructions reader over the mounted read-only instructions volume. Each
-    // harness serves only its own agent's instructions (AGENTS.md, agents,
-    // skills), read fresh on demand.
     let instructions = Arc::new(instructions::Instructions::new(
         config.instructions_root.clone(),
     ));
@@ -109,10 +92,6 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         "instructions reader ready"
     );
 
-    // In-process tool-call dispatch: the harness spawns each tool's Job in its
-    // own namespace and dials the pod. A kube client is required in cluster;
-    // absent it (local dev) the dispatcher holds no client and the Job configs
-    // default empty.
     let kube_client = match shared::try_init_kube_client().await {
         Ok(client) => Some(client),
         Err(e) => {
@@ -120,23 +99,16 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             None
         }
     };
-    // The live toolset table, empty at boot; the toolset watcher below fills it.
     let toolset_config = Arc::new(RwLock::new(ToolsetConfig::empty()));
     let scheduling =
         SchedulingConfig::load_or_default(&config.scheduling_file, kube_client.is_some())
             .map_err(|e| format!("scheduling config: {e}"))?;
-    // The live model table, empty at boot; the model watcher below fills it.
     let models = Arc::new(RwLock::new(model_config::ModelTable::default()));
-    // The inference dispatcher shares the tool dispatcher's kube client and
-    // scheduling, so clone them before `DispatchState::new` consumes the
-    // originals.
     let kube_for_inference = kube_client.clone();
     let kube_for_toolset = kube_client.clone();
     let kube_for_models = kube_client.clone();
     let scheduling_for_inference = scheduling.clone();
 
-    // An agent talks to the relay. A dispatch talks to its parent agent's
-    // harness, and its tool Jobs mount the parent's workspace.
     let (relay, link, seam) = match &config.mode {
         Mode::Agent {
             relay_gateway_addr, ..
@@ -160,8 +132,6 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             (None, Some(link), seam)
         }
     };
-    // An agent with a kube client starts sub-agents. After a restart it notes
-    // and attaches to the ones still alive.
     let hub = match (config.mode.harness_image(), kube_client.clone()) {
         (Some(harness_image), Some(client)) => {
             let (agent, namespace) = (config.agent.clone(), config.namespace.clone());
@@ -220,14 +190,8 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             .with_toolset_scope(config.toolsets.clone(), config.toolset_secrets.clone()),
     );
 
-    // The live dispatch table, which also rebuilds the router's toolset tools on
-    // every change. Only in cluster: local dev holds no kube client and
-    // dispatches no Jobs.
     if let Some(client) = kube_for_toolset {
         let router = tool_router.clone();
-        // An unsynced table dispatches no toolset, so a timeout crashes the
-        // process and lets the kubelet's restart backoff retry rather than
-        // answer every call with "not found".
         shared::watcher_retry::spawn_and_await_ready(
             "toolset",
             "toolset",
@@ -259,8 +223,6 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     }
 
-    // The live model table. A model ConfigMap added, changed or removed takes
-    // effect on the next turn.
     if let Some(client) = kube_for_models {
         shared::watcher_retry::spawn_and_await_ready(
             "model",
@@ -284,9 +246,6 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     }
 
-    // The harness dials the model directly: a warm local Service in-process, or
-    // a per-call inference-runtime Job it creates and dials. The message loop
-    // and compaction drive model calls through this seam.
     let inference_factory: grpc_server::InferenceFactory = {
         let model = config.model.clone();
         let namespace = config.namespace.clone();
@@ -334,8 +293,6 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             agent_state,
             &mut source,
         );
-        // The sub-agent exits once the parent has taken its final answer, or
-        // stops it.
         tokio::select! {
             res = turns => res?,
             () = link.answer_taken() => tracing::info!("final answer taken"),
@@ -350,9 +307,6 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let subscribed_flag = Arc::new(AtomicBool::new(false));
     tokio::spawn(healthz::serve(subscribed_flag.clone(), HEALTHZ_PORT));
 
-    // One inbound gRPC listener: the relay-facing forward surface.
-    // The harness serves no pod-facing surface — it dials each tool
-    // pod directly, so a popped tool pod can open no socket back to the harness.
     let grpc_router_handle = tool_router.clone();
     let grpc_agent_state_handle = agent_state.clone();
     let relay_forward_addr: SocketAddr = ([0, 0, 0, 0], RELAY_FORWARD_PORT).into();
@@ -402,7 +356,6 @@ mod probe_tests {
     #[test]
     fn probe_writable_dir_returns_ok_and_leaves_no_residue() {
         let dir = tempfile::tempdir().unwrap();
-        // A not-yet-existing subdir also exercises the create_dir_all branch.
         let target = dir.path().join("fresh");
 
         let result = super::probe_dir_writable(&target);
@@ -416,11 +369,6 @@ mod probe_tests {
         );
     }
 
-    // An existing but read-only directory probes Err. `create_dir_all` alone
-    // returns Ok on an already-present dir, so only the probe-file write catches
-    // a read-only mount. The Err names the conversation-log dir and the
-    // not-writable condition, so a pod log points an operator at the exact
-    // failing mount.
     #[cfg(unix)]
     #[test]
     fn probe_existing_read_only_dir_returns_err() {
@@ -430,8 +378,6 @@ mod probe_tests {
         std::fs::create_dir(&ro).unwrap();
         std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
 
-        // Root bypasses mode bits; if a direct write into the dir succeeds we are
-        // privileged and the read-only premise is void — skip rather than pass.
         let canary = ro.join(".root-canary");
         if std::fs::write(&canary, b"x").is_ok() {
             let _ = std::fs::remove_file(&canary);

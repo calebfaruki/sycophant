@@ -1,6 +1,3 @@
-# A self-service tenant owner sends an agent command that mounts two Secrets
-# of one toolset on one path. The sender passes the issuer-prefix, owner and
-# not-suspended checks, so only the duplicate-path rule can refuse it.
 apiVersion: v1
 kind: ConfigMap
 metadata:

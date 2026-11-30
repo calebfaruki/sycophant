@@ -18,16 +18,8 @@ use toolset_proto::RunToolCommand;
 use crate::{execute, parts, stdlib};
 use tracing::info;
 
-/// Bound on a served call's outbound frame channel, matching the harness's
-/// inbound bound.
 const RESULT_CHANNEL_CAPACITY: usize = 64;
 
-/// The gRPC server the harness dials. It holds no client that dials out to the
-/// harness: who may connect is enforced by network policy, so `Run` authenticates
-/// structurally. Each `Run` carries one tool call — the assignment first, then
-/// the pod streams result frames back — and runs
-/// the tool named at construction through the same execution core the pod used
-/// as a client.
 pub struct ToolJobService {
     tool_name: String,
     scrub: Arc<ScrubSet>,
@@ -36,7 +28,6 @@ pub struct ToolJobService {
 }
 
 impl ToolJobService {
-    /// `image_root` is the one directory an image marker may name a file in.
     pub fn new(tool_name: impl Into<String>, image_root: impl Into<PathBuf>) -> Self {
         Self {
             tool_name: tool_name.into(),
@@ -46,8 +37,6 @@ impl ToolJobService {
         }
     }
 
-    /// A handle main waits on to shut the server down: after one call for a
-    /// one-shot pod, or after the idle window for a keepalive pod.
     pub fn shutdown_watcher(&self) -> ShutdownWatcher {
         ShutdownWatcher::new(self.activity.clone())
     }
@@ -65,8 +54,6 @@ impl ToolJob for ToolJobService {
     ) -> Result<Response<Self::RunStream>, Status> {
         let mut inbound = request.into_inner();
 
-        // The assignment is the first message on the stream. A pod that runs a
-        // tool before reading it would run the wrong call.
         let first = inbound
             .next()
             .await
@@ -85,9 +72,6 @@ impl ToolJob for ToolJobService {
 
         info!(call_id = %assignment.call_id, "tool call received");
 
-        // The call lives as long as its stream. When the request half ends or
-        // errors, however the connection closed, the local token fires and the
-        // call's work stops. Other calls on the pod have their own tokens.
         let cancel = CancellationToken::new();
         let watch = cancel.clone();
         tokio::spawn(async move {
@@ -112,9 +96,6 @@ impl ToolJob for ToolJobService {
 
             info!(call_id = %assignment.call_id, "tool assignment processed");
 
-            // Builtins complete to one CommandResult framed at once; image tools
-            // stream live line-by-line. Both race the cancel token and apply the
-            // marker and scrub conventions identically.
             if stdlib::BUILTIN_NAMES.contains(&tool_name.as_str()) {
                 let result = stdlib::dispatch_builtin(
                     &tool_name,

@@ -1,6 +1,3 @@
-//! An in-process harness stand-in on a loopback port, for the gateway's
-//! forwarding paths.
-
 use std::sync::{Arc, Mutex};
 
 use harness_proto::harness_control_server::{HarnessControl, HarnessControlServer};
@@ -17,16 +14,8 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
-/// The call_id the mock harness mints for every dispatch.
 pub(crate) const MOCK_CALL_ID: &str = "call-42";
 
-/// The tool forwarders, `get_conversation_history`, `take_back_message`,
-/// `clear_context`, `compact_context` and the four sub-agent commands record
-/// the request they were handed, so a test can assert what the relay passed
-/// through; `watch_tools` and `await_tool_result` stream whatever the
-/// test sends on the matching channel. Every other method is unimplemented, so
-/// a test that reaches one has escaped the check it meant to exercise and fails
-/// on the wrong status.
 #[derive(Default)]
 pub(crate) struct MockHarness {
     pub(crate) tool_updates: Mutex<Option<mpsc::Receiver<Result<ToolListUpdate, Status>>>>,
@@ -46,7 +35,6 @@ pub(crate) struct MockHarness {
     pub(crate) sub_agent_log: GetConversationHistoryResponse,
 }
 
-/// Take the stream a test armed, or refuse when it armed none.
 #[allow(clippy::result_large_err)]
 fn armed<T>(slot: &Mutex<Option<mpsc::Receiver<T>>>) -> Result<ReceiverStream<T>, Status> {
     slot.lock()
@@ -166,7 +154,6 @@ impl HarnessControl for MockHarness {
     }
 }
 
-/// Serve `mock` on an ephemeral loopback port and return its address.
 pub(crate) async fn spawn_mock_harness(mock: MockHarness) -> std::net::SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

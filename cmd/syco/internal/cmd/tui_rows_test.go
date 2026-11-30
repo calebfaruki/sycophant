@@ -1,6 +1,3 @@
-// The tests in this file cover how the transcript draws its blocks, live
-// and from history.
-
 package cmd
 
 import (
@@ -67,7 +64,6 @@ func TestTUISentMessageWrapsInsideItsPanelAtANarrowWidth(t *testing.T) {
 	}
 }
 
-// replyColumn is the text column of a reply line, past its bar.
 func replyColumn(line string) int {
 	return textColumn(strings.Replace(line, "┃", " ", 1))
 }
@@ -102,8 +98,6 @@ func TestTUIReplyStartsInColumnThreeLiveAndCommitted(t *testing.T) {
 	}
 }
 
-// conversationBlocks returns the TUI after a second message's turn starts,
-// and the transcript as the failed first turn left it, before that reload.
 func conversationBlocks(t *testing.T) (*tuiDriver, []string) {
 	t.Helper()
 	const msgID = "msg-rows-blocks"
@@ -175,13 +169,11 @@ func TestTUIExactlyOneBlankLineBetweenBlocks(t *testing.T) {
 	if n := len(lines); !isBlank(lines[n-1]) || isBlank(lines[n-2]) {
 		t.Fatalf("want exactly one blank line above the input panel:\n%s", all)
 	}
-	// Each block's first line has one blank line above it, and the block
-	// before ends just above that.
-	reply := rowIndex(lines, "ReplyBlocksOriole") - 1 // its speaker line
+	reply := rowIndex(lines, "ReplyBlocksOriole") - 1
 	read := rowIndex(lines, "⚙ Read")
 	search := rowIndex(lines, "⚙ Search")
 	fail := rowIndex(lines, "BlocksFailQuail")
-	second := rowIndex(lines, "UserBlocksRedstart") - 1 // its top padded row
+	second := rowIndex(lines, "UserBlocksRedstart") - 1
 	for name, at := range map[string]int{"reply": reply, "tool rows": read, "notice": fail, "second message": second} {
 		if at < 2 || !isBlank(lines[at-1]) || isBlank(lines[at-2]) {
 			t.Fatalf("%s does not follow the block before it after exactly one blank line:\n%s", name, all)
@@ -204,8 +196,6 @@ func TestTUIHistoryDrawsTheTranscriptExactlyAsLive(t *testing.T) {
 	d.startTurn(s, msgID, "UserHistoryPetrel")
 	s.push(streamTextFrames(msgID, "item-1", "HistoryFirstReplyWigeon")...)
 	d.finishTurn(s, msgID)
-	// The harness writes the reply to the conversation, as the fake's ingest
-	// writes each message; the next turn start reloads it.
 	f.appendHistory(assistantEntry("HistoryFirstReplyWigeon"))
 
 	d.typeLines("UserHistoryLineOne", "UserHistoryLineTwo")
@@ -226,8 +216,6 @@ func TestTUIHistoryDrawsTheTranscriptExactlyAsLive(t *testing.T) {
 		assistantEntry(reply),
 		toolCallEntry("tool-1", "Read", `{"file_path":"/srv/HistoryToolOne"}`),
 		toolCallEntry("tool-2", "Shell", `{"command":"ls HistoryToolTwo"}`))
-	// Let the turn end's reload land first: the reconnect closes the
-	// connection it reads on.
 	d.waitReload("the turn end's reload")
 	d.dropAndReconnect(s)
 	if got := strings.Join(d.transcriptLines(), "\n"); got != live {

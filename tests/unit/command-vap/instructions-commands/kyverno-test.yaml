@@ -7,7 +7,7 @@ policies:
 resources:
 - commands.yaml
 - namespace.yaml
-userinfo: ../operator.yaml
+userinfo: ../sysadmin.yaml
 variables: ../values.yaml
 results:
 - policy: command-provision-instructions

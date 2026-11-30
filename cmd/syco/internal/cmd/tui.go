@@ -33,8 +33,6 @@ import (
 	commonpb "github.com/sycophant-md/sycophant/cmd/syco/internal/proto/sycophant/common/v1"
 )
 
-// runTUI launches the interactive Bubble Tea TUI for multi-turn chat on the
-// agent's one conversation.
 func runTUI(cfgDir string, p *config.Profile, token string) error {
 	m := newTUIModel(cfgDir, p, token)
 	in := int(os.Stdin.Fd())
@@ -60,16 +58,12 @@ const (
 	maxBackoff     = 30 * time.Second
 )
 
-// --- Phases ---
-
 type tuiPhase int
 
 const (
 	phasePicker tuiPhase = iota
 	phaseChat
 )
-
-// --- Styles ---
 
 var (
 	accentCyan = lipgloss.Color("#12C8E6")
@@ -116,12 +110,7 @@ var (
 
 const panelPad = 2
 
-// panelChrome counts the rows around the panel's body: its top padding,
-// the blank row and info line under the body, its bottom edge, and the
-// footer.
 const panelChrome = 5
-
-// --- Messages ---
 
 type frameMsg struct {
 	frame *commonpb.ChannelStreamOutbound
@@ -131,14 +120,11 @@ type streamErrMsg struct {
 	stream grpc.ServerStreamingClient[commonpb.ChannelStreamOutbound]
 }
 
-// ingestErrMsg is a user message the relay did not take.
 type ingestErrMsg struct {
 	text string
 	err  error
 }
 
-// connectedMsg carries an open channel stream. connectCmd adds the agent's
-// conversation, read through it.
 type connectedMsg struct {
 	conn            *grpc.ClientConn
 	client          relaypb.RelayGatewayClient
@@ -154,31 +140,24 @@ type connErrMsg struct {
 	err error
 }
 
-// historyMsg carries the conversation read at a turn's start or end. gen
-// names the reload it answers; a later reload supersedes it.
 type historyMsg struct {
 	gen     int
 	entries []*commonpb.HistoryEntry
 	err     error
 }
 
-// takeBackMsg is the answer to a take-back: the text taken, if any.
 type takeBackMsg struct {
 	taken bool
 	text  string
 	err   error
 }
 
-// contextMsg is the outcome of /clear or /compact: notice and entries for
-// the reset an entry frame brings, err when the command or the reload failed.
 type contextMsg struct {
 	notice  string
 	entries []*commonpb.HistoryEntry
 	err     error
 }
 
-// subAgentMsg is the outcome of a sub-agent command: the rows it shows, the
-// sub-agent chat /log read, or err.
 type subAgentMsg struct {
 	notices []string
 	log     *transcriptPart
@@ -206,8 +185,6 @@ type agentsErrMsg struct {
 	err error
 }
 
-// --- Model ---
-
 type tuiModel struct {
 	phase tuiPhase
 
@@ -222,27 +199,20 @@ type tuiModel struct {
 	connected       bool
 	retryTick       time.Duration
 	retryIn         int
-	// backoff is the wait after the next failure; a reconnect resets it.
-	backoff time.Duration
-	connErr string
+	backoff         time.Duration
+	connErr         string
 
-	toolCalls map[string]*toolRow
-	textBuf   strings.Builder
-	// running is the relay's latest turn state for the agent.
+	toolCalls  map[string]*toolRow
+	textBuf    strings.Builder
 	running    bool
 	stopping   bool
 	reloadGen  int
 	reloadFrom int
-	// approvals wait for a y or n key each, first in, first out. The first
-	// is the one showing.
-	approvals []toolApproval
+	approvals  []toolApproval
 
-	// transcript is the finished conversation in order; its tool rows are
-	// drawn with the view, so a running one can change in place.
 	transcript []transcriptPart
 	started    bool
 
-	// Identity from token.
 	subject     string
 	displayName string
 
@@ -259,9 +229,6 @@ type tuiModel struct {
 	selFrom, selTo cell
 	copyText       func(string) tea.Cmd
 
-	// Sent messages, oldest first, for Up/Down to recall. recallAt is the
-	// one in the input while browsing, len(recall) when not; draft is
-	// what the user had typed before browsing.
 	recall       []string
 	recallAt     int
 	draft        string
@@ -319,7 +286,6 @@ func (m *tuiModel) enableImages(cellW, cellH int) {
 	}
 	h := sprite.Bounds().Dy()
 	m.startMascot = newMascot(sprite, startMascotID, 6*h, cellW, cellH, max(cellH/2-6, 0))
-	// The chat mascot stands as tall as the panel around a one-line input.
 	m.chatMascot = newMascot(sprite, chatMascotID, panelChrome*cellH*h/(h-bottomGap(sprite)), cellW, cellH, 0)
 	m.imagesSupported = m.startMascot.rows <= len(diacritics)
 }
@@ -345,11 +311,7 @@ func newChatInput() textarea.Model {
 	ta.ShowLineNumbers = false
 	ta.DynamicHeight = true
 	ta.MaxHeight = inputMaxLines
-	// Without a content cap the textarea stops new lines at MaxHeight; let
-	// it take as many as its buffer holds and scroll instead.
 	ta.MaxContentHeight = 10000
-	// Some terminals send Shift+Enter as Escape then Enter, which arrives
-	// as Alt+Enter.
 	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "ctrl+j", "alt+enter"))
 	styles := ta.Styles()
 	styles.Focused.Base = styles.Focused.Base.Background(panelBg)
@@ -370,8 +332,6 @@ func (m *tuiModel) Init() tea.Cmd {
 	}
 	return tea.Batch(images, m.listAgentsCmd())
 }
-
-// --- Commands ---
 
 func (m *tuiModel) listAgentsCmd() tea.Cmd {
 	return func() tea.Msg {
@@ -405,7 +365,6 @@ func loadHistory(ctx context.Context, client relaypb.RelayGatewayClient, agent s
 
 func (m *tuiModel) connectCmd() tea.Cmd {
 	token, server, agent := m.token, m.profile.Server, m.profile.Agent
-	// Reuse existing connection from picker if available.
 	conn, old := m.conn, (*grpc.ClientConn)(nil)
 	if m.backoff > initialBackoff {
 		conn, old = nil, m.conn
@@ -419,7 +378,6 @@ func (m *tuiModel) connectCmd() tea.Cmd {
 		if err != nil {
 			return connErrMsg{err: err}
 		}
-		// Read after the stream is open, so no live frame is lost.
 		history, err := loadHistory(ctx, msg.client, agent)
 		if err != nil {
 			msg.conn.Close()
@@ -482,8 +440,6 @@ func (m *tuiModel) cancelTurnCmd() tea.Cmd {
 	}
 }
 
-// takeBackCmd asks for the caller's newest message still waiting in the
-// agent's queue.
 func (m *tuiModel) takeBackCmd() tea.Cmd {
 	client, agent, token := m.client, m.profile.Agent, m.token
 	return func() tea.Msg {
@@ -505,8 +461,6 @@ func (m *tuiModel) historyCmd(gen int) tea.Cmd {
 	}
 }
 
-// contextCmd sends /clear or /compact. Its reset comes with the entry frame
-// the relay sends.
 func (m *tuiModel) contextCmd(command string) tea.Cmd {
 	client, agent, token := m.client, m.profile.Agent, m.token
 	return func() tea.Msg {
@@ -524,8 +478,6 @@ func (m *tuiModel) contextCmd(command string) tea.Cmd {
 	}
 }
 
-// resetCmd reads the conversation a clear or compact left and shows it
-// under notice.
 func (m *tuiModel) resetCmd(notice string) tea.Cmd {
 	client, agent, token := m.client, m.profile.Agent, m.token
 	return func() tea.Msg {
@@ -541,7 +493,6 @@ var subAgentUsage = map[string]string{
 	"/stop":      "/stop <path>",
 }
 
-// subAgentCmd sends /subagents, /log, /msg or /stop.
 func (m *tuiModel) subAgentCmd(command, path, text string) tea.Cmd {
 	client, agent, token := m.client, m.profile.Agent, m.token
 	return func() tea.Msg {
@@ -581,7 +532,6 @@ func (m *tuiModel) subAgentCmd(command, path, text string) tea.Cmd {
 	}
 }
 
-// logPart is the sub-agent chat at path: its messages and its replies.
 func logPart(path string, entries []*commonpb.HistoryEntry) transcriptPart {
 	speaker, _ := speakerOf(&commonpb.Sender{From: &commonpb.Sender_SubAgent{SubAgent: path}})
 	p := transcriptPart{kind: partLog, text: statusStyle.Render("log of " + path)}
@@ -628,8 +578,6 @@ func (m *tuiModel) retryNotice() string {
 	return "reconnecting…"
 }
 
-// connReason is the reason err shows on screen: the relay's message when
-// err carries a gRPC status, so the reason survives the cut to width.
 func connReason(err error) string {
 	var se interface{ GRPCStatus() *status.Status }
 	if errors.As(err, &se) && se.GRPCStatus().Message() != "" {
@@ -638,8 +586,6 @@ func connReason(err error) string {
 	return err.Error()
 }
 
-// applyConnected adopts an open channel stream: the transcript becomes the
-// conversation's history and the running state the agent's.
 func (m *tuiModel) applyConnected(msg connectedMsg) {
 	m.conn = msg.conn
 	m.client = msg.client
@@ -660,16 +606,12 @@ func (m *tuiModel) applyConnected(msg connectedMsg) {
 	m.reloadGen++
 }
 
-// --- Update ---
-
 func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.phase == phasePicker {
 		return m.updatePicker(msg)
 	}
 	return m.updateChat(msg)
 }
-
-// --- Picker Update ---
 
 func (m *tuiModel) updatePicker(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
@@ -727,14 +669,10 @@ func (m *tuiModel) selectAgent(agent string) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmds...)
 }
 
-// --- Chat Update ---
-
 func (m *tuiModel) acceptsInput() bool {
 	return len(m.approvals) == 0 && m.connected
 }
 
-// sendMessage sends text at once and draws nothing of its own. It shows
-// when the transcript reloads at its own turn's start.
 func (m *tuiModel) sendMessage(text string) tea.Cmd {
 	m.remember(text)
 	m.started = true
@@ -742,10 +680,6 @@ func (m *tuiModel) sendMessage(text string) tea.Cmd {
 	return m.ingestCmd(text)
 }
 
-// remember adds a sent message to the recall history and saves it. A
-// history that cannot be saved still recalls this session's messages.
-// A message can be sent while the user browses; browsing then stays on
-// the message it was on.
 func (m *tuiModel) remember(text string) {
 	fromEnd := len(m.recall) - m.recallAt
 	if fromEnd > 0 && m.recall[len(m.recall)-1] != text {
@@ -764,7 +698,6 @@ func (m *tuiModel) remember(text string) {
 	m.recallAt = max(len(m.recall)-fromEnd, 0)
 }
 
-// returnToInput puts text back in the input after whatever is typed there.
 func (m *tuiModel) returnToInput(text string) {
 	if typed := m.input.Value(); typed != "" {
 		text = typed + " " + text
@@ -991,8 +924,6 @@ func (m *tuiModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncViewport()
 
 	case contextMsg:
-		// The start screen hides the transcript; leave it so the result
-		// shows even on an empty conversation.
 		m.started = true
 		if msg.notice != "" {
 			m.reloadGen++
@@ -1032,11 +963,9 @@ func (m *tuiModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncViewport()
 
 	case streamErrMsg:
-		// A stream an earlier reconnect replaced: nothing more to do.
 		if msg.stream != m.stream {
 			break
 		}
-		// The stream is gone. Show it until the reconnect lands.
 		m.connected = false
 		cmds = append(cmds, m.retryCmd())
 	}
@@ -1058,8 +987,6 @@ func (m *tuiModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmds...)
 }
 
-// --- Frame handling ---
-
 func (m *tuiModel) handleFrameMsg(frame *commonpb.ChannelStreamOutbound) tea.Cmd {
 	switch c := frame.Command.(type) {
 	case *commonpb.ChannelStreamOutbound_TurnState:
@@ -1070,8 +997,6 @@ func (m *tuiModel) handleFrameMsg(frame *commonpb.ChannelStreamOutbound) tea.Cmd
 		}
 		switch ts.State {
 		case commonpb.TurnState_TURN_STATE_WORKING:
-			// A turn start names its message. Reload the transcript so it
-			// shows the message the turn runs on, whoever sent it.
 			if id := ts.GetMessageId(); id != "" {
 				m.flushStreamingToCommitted()
 				m.reloadGen++
@@ -1079,8 +1004,6 @@ func (m *tuiModel) handleFrameMsg(frame *commonpb.ChannelStreamOutbound) tea.Cmd
 				return m.historyCmd(m.reloadGen)
 			}
 		case commonpb.TurnState_TURN_STATE_IDLE:
-			// The log holds the reply now. Reload so it shows once, even if
-			// the connect's history read already had it.
 			m.flushStreamingToCommitted()
 			m.toolCalls = make(map[string]*toolRow)
 			m.input.Focus()
@@ -1160,7 +1083,6 @@ func (m *tuiModel) endToolCalls() {
 	}
 }
 
-// dropToolCalls takes every open call out of the transcript.
 func (m *tuiModel) dropToolCalls() {
 	open := make(map[*toolRow]bool, len(m.toolCalls))
 	for _, row := range m.toolCalls {
@@ -1176,8 +1098,6 @@ func (m *tuiModel) dropToolCalls() {
 	m.toolCalls = make(map[string]*toolRow)
 }
 
-// --- Display helpers ---
-
 const replyIndent = 1 + panelPad
 
 type partKind int
@@ -1190,9 +1110,6 @@ const (
 	partLog
 )
 
-// transcriptPart is one block of the transcript. speaker names who sent a
-// message or reply, and agent says an agent did. label is the bottom row of
-// a message from sycophant. A log holds a sub-agent's chat in children.
 type transcriptPart struct {
 	kind       partKind
 	text       string
@@ -1234,8 +1151,6 @@ func (p *transcriptPart) render(width int) string {
 	}
 }
 
-// messagePanel draws a sent message on a bar of colour c, with speaker on
-// the line above it and label on its bottom row.
 func messagePanel(text, speaker, label string, c color.Color, width int) string {
 	w := inputWidth(width)
 	rows := append([]string{""}, strings.Split(ansi.Wrap(text, w, ""), "\n")...)
@@ -1251,8 +1166,6 @@ func messagePanel(text, speaker, label string, c color.Color, width int) string 
 	return strings.Join(out, "\n")
 }
 
-// speakerOf is the speaker line text for a message from s, and whether an
-// agent sent it. Sycophant and a missing sender have no speaker.
 func speakerOf(s *commonpb.Sender) (speaker string, agent bool) {
 	switch from := s.GetFrom().(type) {
 	case *commonpb.Sender_Person:
@@ -1286,9 +1199,6 @@ func withSpeaker(speaker, body string, width int) string {
 	return speakerLine(speaker, width) + "\n" + body
 }
 
-// replyStyle is glamour's dark style with the document's margin set to
-// panelPad, so rendered text starts right of the reply's bar, and without
-// the blank line the document opens and closes with.
 var replyStyle = func() glamouransi.StyleConfig {
 	s := styles.DarkStyleConfig
 	margin := uint(panelPad)
@@ -1337,9 +1247,6 @@ func (m *tuiModel) commitNotice(style lipgloss.Style, text string) {
 	m.transcript = append(m.transcript, transcriptPart{kind: partNotice, text: style.Render(caretControls(text, keepInBody))})
 }
 
-// keepNotices puts old's notices into rendered, a fresh render of the
-// history. Notices aren't in history, so each goes back before the user
-// message that followed it in old, or at the end if none did.
 func keepNotices(old, rendered []transcriptPart) []transcriptPart {
 	var out []transcriptPart
 	for _, p := range rendered {
@@ -1380,9 +1287,6 @@ func (m *tuiModel) flushStreamingToCommitted() {
 	m.textBuf.Reset()
 }
 
-// renderHistory commits a conversation's history: user and assistant text
-// and the assistant's tool calls, each ending as its saved result says.
-// Tool results, non-text blocks and clear and compact entries are not shown.
 func (m *tuiModel) renderHistory(entries []*commonpb.HistoryEntry) {
 	ended := map[string]toolState{}
 	for _, e := range entries {
@@ -1429,12 +1333,12 @@ func (m *tuiModel) syncViewport() {
 	prevTool := false
 	block := func(s string, tool bool) {
 		if isBlank(s) {
-			return // An empty block would leave two blank lines.
+			return
 		}
 		switch {
 		case full.Len() == 0:
 		case tool && prevTool:
-			full.WriteString("\n") // A turn's tool rows sit together.
+			full.WriteString("\n")
 		default:
 			full.WriteString("\n\n")
 		}
@@ -1534,12 +1438,8 @@ func entryText(blocks []*commonpb.ContentBlock) string {
 	return b.String()
 }
 
-// keepInBody are the control characters a message body keeps.
 const keepInBody = "\n\t"
 
-// caretControls is s with each control character not in keep shown as
-// text, so text from the wire can't drive the terminal: ESC as ^[, DEL as ^?
-// and a C1 control as \u0085.
 func caretControls(s, keep string) string {
 	var b strings.Builder
 	for _, r := range s {
@@ -1558,8 +1458,6 @@ func caretControls(s, keep string) string {
 	}
 	return b.String()
 }
-
-// --- View ---
 
 func (m *tuiModel) View() tea.View {
 	var v tea.View

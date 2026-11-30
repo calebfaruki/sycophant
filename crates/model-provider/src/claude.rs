@@ -10,8 +10,6 @@ use std::time::Duration;
 
 const MANAGED_ANTHROPIC: &[&str] = &["model", "messages", "system", "tools", "stream"];
 
-/// Pure body-build helper, separated for testability. Returns the request
-/// body and a list of clobbered managed-field names (one warning per).
 fn build_anthropic_body(
     messages: &[Message],
     system: Option<&str>,
@@ -21,12 +19,9 @@ fn build_anthropic_body(
 ) -> (Map<String, Value>, Vec<String>) {
     let (mut body, clobbers) = build_managed_body(params, MANAGED_ANTHROPIC);
 
-    // Anthropic requires max_tokens in the body. Default if params lacks it
-    // (operators/principals can override via params; not in managed list).
     body.entry("max_tokens".to_string())
         .or_insert_with(|| 8192.into());
 
-    // Write managed values last so they overwrite any clobbered principal entries.
     body.insert("model".into(), Value::String(config.model.clone()));
     body.insert("stream".into(), Value::Bool(true));
     body.insert(
@@ -34,12 +29,6 @@ fn build_anthropic_body(
         Value::Array(build_api_messages(messages)),
     );
     if let Some(sys) = system {
-        // Send `system` as an array of text blocks so we can attach
-        // `cache_control` — Anthropic prompt caching marks the
-        // longest cacheable prefix at each breakpoint and reads it
-        // back at 0.1× input cost on subsequent requests within the
-        // 5-minute TTL. The string form of `system` is also accepted
-        // by the API but does not allow cache_control.
         body.insert(
             "system".into(),
             serde_json::json!([
@@ -66,10 +55,6 @@ pub struct ClaudeProvider {
 
 impl ClaudeProvider {
     pub fn new(base_url: String) -> Self {
-        // http1_only() sidesteps the reqwest+hyper HTTP/2 connection-pool stall
-        // (reqwest#1323, #976, #1276) where a freshly-constructed client's
-        // first request can hang in send().await indefinitely with no surface
-        // error. Anthropic's API supports HTTP/1.1 fine.
         let client = reqwest::Client::builder()
             .http1_only()
             .connect_timeout(Duration::from_secs(10))
@@ -110,28 +95,12 @@ fn content_block_to_api(block: &content_block::Block) -> serde_json::Value {
 }
 
 fn build_api_messages(messages: &[Message]) -> Vec<serde_json::Value> {
-    // Anthropic's Messages API requires that when an assistant message
-    // contains multiple parallel `tool_use` blocks, the immediately
-    // following user message must contain ALL the corresponding
-    // `tool_result` blocks in a single content array. Sending them as
-    // separate user messages is accepted at the HTTP layer but produces
-    // degraded model responses (empty TurnComplete events on the next
-    // turn). Internally we keep one Message per tool result for easy
-    // log writing; collapse consecutive `role: "tool"` entries here.
     let mut out: Vec<serde_json::Value> = Vec::with_capacity(messages.len());
     let mut i = 0;
     while i < messages.len() {
         let m = &messages[i];
 
         if m.role == "tool" {
-            // Consume the maximal run of consecutive tool messages into
-            // a single user message with multiple tool_result blocks.
-            // Per Anthropic's docs (handling-stop-reasons) and reproduced
-            // failure modes (opencode #15371), the `content` field of a
-            // tool_result must be sent as an array of content blocks
-            // rather than a bare string when the payload is non-trivial.
-            // Sending strings here triggers empty `end_turn` responses
-            // on the next model turn.
             let mut content_blocks: Vec<serde_json::Value> = Vec::new();
             while i < messages.len() && messages[i].role == "tool" {
                 let tm = &messages[i];
@@ -151,10 +120,6 @@ fn build_api_messages(messages: &[Message]) -> Vec<serde_json::Value> {
                 }
                 i += 1;
             }
-            // Anthropic rejects user messages with empty content arrays. If
-            // every tool message in the run lacked a tool_call_id we'd emit
-            // `content: []`; substitute a placeholder text block so the
-            // tool_use ↔ tool_result pairing remains visible in logs.
             if content_blocks.is_empty() {
                 content_blocks.push(serde_json::json!({
                     "type": "text",
@@ -217,9 +182,6 @@ fn build_api_tools(tools: &[ToolDefinition]) -> Vec<serde_json::Value> {
                 "description": t.description,
                 "input_schema": parameters,
             });
-            // Anthropic walks back from a `cache_control` breakpoint
-            // to cache every preceding tool entry; marking only the
-            // last one caches the entire tools array.
             if i + 1 == n {
                 if let Some(map) = obj.as_object_mut() {
                     map.insert(
@@ -247,8 +209,6 @@ impl LlmProvider for ClaudeProvider {
 
         let url = format!("{}/messages", self.base_url);
         let mut request = self.client.post(&url);
-        // An empty key is a destination that authenticates nobody, not a token.
-        // An empty `x-api-key` is malformed, and a gateway may refuse it.
         if !config.api_key.is_empty() {
             request = request.header("x-api-key", &config.api_key);
         }
@@ -275,8 +235,6 @@ impl LlmProvider for ClaudeProvider {
         MANAGED_ANTHROPIC
     }
 }
-
-// --- Anthropic SSE parser (private) ---
 
 fn parse_sse_stream(
     response: reqwest::Response,
@@ -373,14 +331,6 @@ fn parse_sse_event(text: &str) -> Option<StreamEvent> {
                     text: String::new(),
                 }),
                 "text" => {
-                    // Plain-text content block. Anthropic emits a
-                    // content_block_start for every text block, possibly
-                    // with the initial text inline; subsequent text_delta
-                    // events fill in the rest. Without this arm the
-                    // start was silently dropped and any text the model
-                    // emitted on turn 2 vanished — exactly the "1 events
-                    // consumed, no content" symptom that broke our
-                    // tool-use loop.
                     let initial_text = block
                         .get("text")
                         .and_then(|t| t.as_str())
@@ -398,9 +348,6 @@ fn parse_sse_event(text: &str) -> Option<StreamEvent> {
             Some(StreamEvent::Done { stop_reason })
         }
         "message_start" => {
-            // Surface cache usage from the `usage` block as structured fields
-            // so observability backends (RUST_LOG, JSON logs, OTLP) can
-            // track cache-hit ratio without scraping stderr.
             if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&data) {
                 if let Some(usage) = parsed.get("message").and_then(|m| m.get("usage")) {
                     let cache_write = usage
@@ -459,7 +406,6 @@ mod claude_body {
         params.insert("messages".into(), serde_json::json!(["forged"]));
         let (body, clobbers) = build_anthropic_body(&[], None, &[], Some(&params), &cfg());
         assert_eq!(clobbers, vec!["messages".to_string()]);
-        // Sycophant's value (empty messages array) overwrites the principal's.
         assert_eq!(body.get("messages"), Some(&serde_json::json!([])));
     }
 
@@ -526,13 +472,6 @@ mod claude_api {
         assert_eq!(content[0]["name"], "bash");
     }
 
-    /// Anthropic's Messages API requires that multiple parallel
-    /// `tool_result` blocks live in a SINGLE user message — not several
-    /// consecutive user messages. The previous implementation emitted
-    /// one user message per tool result; this produced empty
-    /// `TurnComplete` responses from Sonnet 4.6 on the next turn.
-    /// is_error must round-trip into the block, and the merge stops at
-    /// the role boundary (the following assistant message stays its own).
     #[test]
     fn consecutive_tool_results_merge_with_is_error_until_the_next_role() {
         let messages = vec![
@@ -570,7 +509,6 @@ mod claude_api {
             .map(|b| b["tool_use_id"].as_str().unwrap())
             .collect();
         assert_eq!(ids, vec!["tc-a", "tc-b"]);
-        // content is array-of-text-blocks form.
         let texts: Vec<&str> = content
             .iter()
             .map(|b| {
@@ -583,9 +521,6 @@ mod claude_api {
         assert_eq!(content[1]["is_error"], serde_json::Value::Bool(true));
     }
 
-    /// If every tool message in a run has no tool_call_id, the synthesized
-    /// user message would otherwise have `content: []`, which Anthropic
-    /// rejects. Substitute a placeholder text block.
     #[test]
     fn tool_results_with_no_tool_call_ids_emit_placeholder_text() {
         let messages = vec![
@@ -692,11 +627,6 @@ mod claude_api {
 
     #[test]
     fn build_api_messages_does_not_attach_cache_control_to_messages() {
-        // We mark `system` and `tools` (the static prefix) for caching,
-        // but leave the messages tail untouched — putting a cache
-        // breakpoint on a position that moves every turn appears to
-        // destabilise the model's tool-use planning. See the
-        // klein-wenner run-loop regression noted at swap time.
         let messages = vec![
             Message {
                 role: "user".into(),
@@ -790,8 +720,6 @@ mod sse_parsing {
 
     #[test]
     fn thinking_delta_parses_into_thinking_event() {
-        // thinking_delta needs its own match arm; without it the event would
-        // fall through the inner match's `_ => None`.
         let text = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"reasoning step\"}}";
         let event = parse_sse_event(text).expect("thinking_delta should produce ThinkingDelta");
         match event {
@@ -802,8 +730,6 @@ mod sse_parsing {
 
     #[test]
     fn content_block_start_thinking_parses_into_thinking_event() {
-        // A thinking block-start needs its own match arm; without it the
-        // event would fall through to `_ => None`.
         let text = "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\"}}";
         let event =
             parse_sse_event(text).expect("thinking block_start should produce ThinkingDelta");

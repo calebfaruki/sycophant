@@ -1,12 +1,3 @@
-//! An in-process stand-in for the Kubernetes API, plus the request helpers
-//! the gateway tests share.
-//!
-//! The kube API is stubbed with the `tower::service_fn` mock pattern: the mock
-//! answers TokenReview from a fixed table and records every TokenReview /
-//! SubjectAccessReview body it is handed, so the tests observe the exact spec
-//! the relay submitted — verb, resource, name, namespace, audience — without
-//! a cluster.
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -33,9 +24,6 @@ pub(crate) const ALICE_TOKEN: &str = "alice-person-token";
 pub(crate) const BOB_TOKEN: &str = "bob-person-token";
 pub(crate) const CHANNEL_TOKEN: &str = "slack-channel-sa-token";
 
-/// One allowed-review decision: access reviews naming `name` (and, when
-/// `user` is set, carrying that user) answer allowed; everything else answers
-/// denied.
 #[derive(Clone)]
 pub(crate) struct Decision {
     name: String,
@@ -54,10 +42,6 @@ impl Decision {
     }
 }
 
-/// Whether the apiserver authenticates `username`'s token for the requested
-/// `audiences`. A ServiceAccount token is bound to the channel audience, so
-/// it authenticates only when the review asks for that audience; a person
-/// token only when the review asks for none.
 fn audience_accepts(username: &str, audiences: &[&str]) -> bool {
     if username.starts_with("system:serviceaccount:") {
         audiences.contains(&CHANNEL_RELAY_AUDIENCE)
@@ -66,8 +50,6 @@ fn audience_accepts(username: &str, audiences: &[&str]) -> bool {
     }
 }
 
-/// Fixed token→username table; records the Authorization header and body of
-/// every request it is handed.
 pub(crate) struct K8s {
     pub(crate) tokens: Mutex<HashMap<String, String>>,
     pub(crate) decisions: Mutex<Vec<Decision>>,
@@ -92,8 +74,6 @@ impl K8s {
         Self::with_tokens(&[(token, subject)])
     }
 
-    /// Allow reviews naming `name`; when `user` is set, only reviews carried
-    /// by that user.
     pub(crate) fn allow(self: &Arc<Self>, name: &str, user: Option<&str>) -> Arc<Self> {
         self.decisions.lock().unwrap().push(Decision {
             name: name.to_string(),
@@ -108,8 +88,6 @@ impl K8s {
             let this = this.clone();
             async move {
                 let (parts, body) = req.into_parts();
-                // The bare token, so tests can assert the caller's token is
-                // never the credential an access review is submitted under.
                 let bearer = parts
                     .headers
                     .get(http::header::AUTHORIZATION)
@@ -171,8 +149,6 @@ impl K8s {
         kube::Client::new(svc, NAMESPACE)
     }
 
-    /// Every POST, in order: its bearer token and body — TokenReviews and
-    /// access reviews alike.
     pub(crate) fn seen(&self) -> Vec<(Option<String>, serde_json::Value)> {
         self.seen.lock().unwrap().clone()
     }
@@ -192,7 +168,6 @@ impl K8s {
     }
 }
 
-/// The 201 Created answer the apiserver gives a review POST, echoing `resp`.
 fn json_201(resp: &serde_json::Value) -> http::Response<KubeBody> {
     http::Response::builder()
         .status(201)
@@ -201,7 +176,6 @@ fn json_201(resp: &serde_json::Value) -> http::Response<KubeBody> {
         .unwrap()
 }
 
-/// One relay-identity ConfigMap per subject, as the user chart renders them.
 pub(crate) type IdentityRow<'a> = (&'a str, &'a str, &'a str, &'a [(&'a str, &'a str)]);
 
 fn identity_cms(rows: &[IdentityRow]) -> Vec<ConfigMap> {
@@ -210,8 +184,6 @@ fn identity_cms(rows: &[IdentityRow]) -> Vec<ConfigMap> {
         .collect()
 }
 
-/// Parse `rows` and swap them in as the live identity table, as the watcher
-/// does on each delivery.
 pub(crate) async fn load_identities(state: &GatewayState, rows: &[IdentityRow<'_>]) {
     load_cms(state, &identity_cms(rows)).await;
 }
@@ -234,15 +206,12 @@ async fn load_cms(state: &GatewayState, cms: &[ConfigMap]) {
     *state.identity().write().await = table;
 }
 
-/// Gateway state on the mock apiserver with `rows` loaded.
 pub(crate) async fn state_for(k8s: &Arc<K8s>, rows: &[IdentityRow<'_>]) -> Arc<GatewayState> {
     let state = Arc::new(GatewayState::new(Some(k8s.client()), NAMESPACE.into()));
     load_identities(&state, rows).await;
     state
 }
 
-/// Like [`state_for`], but every agent's harness is the one listening on
-/// `harness`.
 pub(crate) async fn state_with_harness(
     k8s: &Arc<K8s>,
     rows: &[IdentityRow<'_>],
@@ -261,16 +230,12 @@ pub(crate) fn bearer<T>(token: &str, message: T) -> Request<T> {
     bearer_classed(token, ListenerClass::PersonToken, message)
 }
 
-/// The class the per-listener layer stamps in production: person requests
-/// arrive on 9091, channel requests on 9092.
 pub(crate) fn bearer_classed<T>(token: &str, class: ListenerClass, message: T) -> Request<T> {
     let mut req = bearer_unclassed(token, message);
     req.extensions_mut().insert(class);
     req
 }
 
-/// A request carrying a bearer token but no listener class, as if it had
-/// bypassed the per-listener layer.
 pub(crate) fn bearer_unclassed<T>(token: &str, message: T) -> Request<T> {
     let mut req = Request::new(message);
     req.metadata_mut()
@@ -278,8 +243,6 @@ pub(crate) fn bearer_unclassed<T>(token: &str, message: T) -> Request<T> {
     req
 }
 
-/// A streaming RPC's Ok variant is not `Debug`, so `unwrap_err` won't
-/// compile. Extract the error directly.
 pub(crate) fn stream_err<S>(result: Result<Response<S>, tonic::Status>) -> tonic::Status {
     match result {
         Ok(_) => panic!("expected an error from the streaming RPC"),
@@ -287,8 +250,6 @@ pub(crate) fn stream_err<S>(result: Result<Response<S>, tonic::Status>) -> tonic
     }
 }
 
-/// The next item on an open stream, failing rather than hanging when none
-/// arrives.
 pub(crate) async fn next_item<S, T>(stream: &mut S) -> Option<Result<T, tonic::Status>>
 where
     S: futures::Stream<Item = Result<T, tonic::Status>> + Unpin,
@@ -298,8 +259,6 @@ where
         .expect("the next item must arrive")
 }
 
-/// The server-minted channel_stream_id from a receive stream's first frame, the
-/// ChannelStreamAck.
 pub(crate) async fn first_ack(
     stream: &mut <GatewayService as RelayGateway>::ChannelStreamReceiveStream,
 ) -> String {
@@ -312,8 +271,6 @@ pub(crate) async fn first_ack(
     }
 }
 
-/// The next item on a stream whose access was just revoked is
-/// PermissionDenied with the `expect` message, and the stream then ends.
 pub(crate) async fn assert_cut_on_next_item<S, T>(stream: &mut S, expect: &str)
 where
     S: futures::Stream<Item = Result<T, tonic::Status>> + Unpin,

@@ -2,11 +2,6 @@ use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-/// The sycoadm config root (`~/.config/sycophant`, or `SYCO_CONFIG_DIR` when set) —
-/// charts, instructions, tenants, Dex trust, and crash reports all live under
-/// it. `None` when neither is available; `Scope::global` surfaces that as an
-/// error, while the panic-time crash reporter falls back to the temp dir. Single
-/// source of truth for the root path.
 pub(crate) fn config_dir() -> Option<PathBuf> {
     config_dir_from(env::var_os("SYCO_CONFIG_DIR"), env::var_os("HOME"))
 }
@@ -18,16 +13,12 @@ fn config_dir_from(over: Option<OsString>, home: Option<OsString>) -> Option<Pat
     }
 }
 
-/// A sycophant config scope rooted at the global config dir
-/// (`~/.config/sycophant`). Charts/examples live at the root; when `tenant` is
-/// set, `release_name` resolves to that tenant.
 pub(crate) struct Scope {
     pub root: PathBuf,
     pub tenant: Option<String>,
 }
 
 impl Scope {
-    /// Global scope (no tenant) — `sycoadm setup` scaffolds charts/examples here.
     pub(crate) fn global() -> Result<Self, String> {
         Ok(Scope {
             root: config_dir()
@@ -36,8 +27,6 @@ impl Scope {
         })
     }
 
-    /// Global scope bound to a named tenant: `release_name()` returns the
-    /// tenant, chart dirs stay global.
     pub(crate) fn for_tenant(ns: &str) -> Result<Self, String> {
         let mut s = Self::global()?;
         s.tenant = Some(ns.to_string());
@@ -62,13 +51,9 @@ impl Scope {
     pub(crate) fn kyverno_crds_chart_dir(&self) -> PathBuf {
         self.root.join("charts").join("kyverno-crds")
     }
-    /// Local-instructions content root (`~/.config/sycophant/instructions`). `setup`
-    /// bind-mounts this into the k3d node so HostPath-instructions PVs resolve.
     pub(crate) fn instructions_dir(&self) -> PathBuf {
         self.root.join("instructions")
     }
-    /// Dex trust: the apiserver auth config, Dex's public CA cert, and the
-    /// operator's login email.
     pub(crate) fn oidc_dir(&self) -> PathBuf {
         self.root.join("oidc")
     }
@@ -76,7 +61,6 @@ impl Scope {
         self.root.join("version")
     }
 
-    /// The tenant (namespace) this scope is bound to.
     pub(crate) fn release_name(&self) -> Result<String, String> {
         self.tenant
             .clone()

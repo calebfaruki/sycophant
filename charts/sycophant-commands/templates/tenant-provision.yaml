@@ -1,10 +1,6 @@
 {{- with .Values.tenant }}
 {{- $hash := .hash | default (printf "%s\n%s" (.owner | default "" | toString) (.name | toString) | sha256sum | trunc 10) | toString }}
 {{- $data := dict "tenant" $hash "capacity" .capacity "owner" .owner "owner-hash" .ownerHash }}
-{{- /* Flatten the 7 allowed headscale keys into the command data.
-       image, tag and pullPolicy are tenant chart defaults, not command data.
-       Keys not in this list are silently dropped, matching channel-provision.yaml
-       behavior. */ -}}
 {{- $hs := $.Values.headscale | default dict }}
 {{- range $k := list "enabled" "serverUrl" "magicDns" "baseDomain" "storageClass" }}
 {{- if hasKey $hs $k }}{{ $_ := set $data (printf "headscale.%s" $k) (get $hs $k | toString) }}{{ end }}

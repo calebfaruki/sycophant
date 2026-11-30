@@ -1,10 +1,3 @@
-//! A delivery containing an invalid relay-identity ConfigMap produces a
-//! Warning Event naming the ConfigMap and the reason.
-//!
-//! ConfigMaps have no status subresource, so the Event is the only surface an
-//! operator gets; `kubectl describe` shows `note`. The asserted seam is
-//! `identity_watcher::publish_row_errors`.
-
 use std::sync::{Arc, Mutex};
 
 use http_body_util::BodyExt;
@@ -17,7 +10,6 @@ use relay_controller::identity_watcher::publish_row_errors;
 mod common;
 use common::NAMESPACE;
 
-/// Captures the JSON body of every POST and echoes it back as a 201.
 fn recording_kube_client(posted: Arc<Mutex<Vec<serde_json::Value>>>) -> kube::Client {
     let svc = tower::service_fn(move |req: http::Request<KubeBody>| {
         let posted = posted.clone();
@@ -46,7 +38,6 @@ fn recording_kube_client(posted: Arc<Mutex<Vec<serde_json::Value>>>) -> kube::Cl
     kube::Client::new(svc, NAMESPACE)
 }
 
-/// The shared identity ConfigMap, carrying a fixed uid.
 fn identity_cm(name: &str, subject: Option<&str>) -> ConfigMap {
     let mut cm = common::identity_cm(name, subject, "alpha", &[]);
     cm.metadata.uid = Some("11111111-2222-3333-4444-555555555555".into());
@@ -61,12 +52,6 @@ fn note_of(event: &serde_json::Value) -> String {
         .to_string()
 }
 
-/// Each invalid ConfigMap raises its own Warning Event, hanging off and naming
-/// it, not one aggregate; the valid one beside them is not implicated.
-///
-/// Emitting a generic note or a `type: Normal` Event, skipping publication, or
-/// hanging every Event off one ConfigMap would leave the operator blind to
-/// the exact identity rows the relay dropped.
 #[tokio::test]
 async fn an_invalid_configmap_raises_a_warning_event_naming_it_and_the_reason() {
     let mut blank_subject = identity_cm("user-blank", Some("   "));

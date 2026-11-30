@@ -1,35 +1,13 @@
-//! Identity parsing for the `relay-identity` ConfigMaps — the relay's
-//! agent-list, display-name and handle-binding table.
-//!
-//! One ConfigMap is one subject: `subject`, `agents` (a comma list), an
-//! optional `display-name`, and `handle.<channel>` keys naming that channel's
-//! platform user ID. The table answers three questions and only these: which
-//! agents a subject reaches (ListAgents), which subject a channel handle
-//! resolves to (the channel path), and what name a subject goes by (its
-//! display name). Authorization itself is not here — every request is checked
-//! by a Kubernetes review; this table only names the list and resolves
-//! senders.
-//!
-//! Validation is invalid-is-absent: a ConfigMap that does not parse does not
-//! exist, and it never suppresses the subjects beside it. There is no
-//! default, no last-known-good, and no carry-forward from an earlier
-//! delivery, because a typo in one ConfigMap must not block a revocation made
-//! in the same edit.
-//!
-//! Pure — no I/O. `identity_watcher` owns the delivery side.
-
 use std::collections::{BTreeMap, HashMap};
 
 use k8s_openapi::api::core::v1::ConfigMap;
 
-/// A ConfigMap that failed validation, named so the operator can find it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowError {
     pub key: String,
     pub reason: String,
 }
 
-/// The live identity table. Replaced wholesale on every delivery.
 #[derive(Clone, Debug, Default)]
 pub struct IdentityTable {
     by_subject: HashMap<String, Vec<String>>,
@@ -38,13 +16,10 @@ pub struct IdentityTable {
 }
 
 impl IdentityTable {
-    /// The subject's whole agent list, from the watched data.
     pub fn agents_for(&self, subject: &str) -> Vec<String> {
         self.by_subject.get(subject).cloned().unwrap_or_default()
     }
 
-    /// The subject a `(channel, platform user ID)` pair resolves to. A handle
-    /// no operator bound resolves to nothing.
     pub fn resolve_handle(&self, channel: &str, handle: &str) -> Option<&str> {
         self.handles
             .get(&(channel.to_string(), handle.to_string()))
@@ -56,8 +31,6 @@ impl IdentityTable {
     }
 }
 
-/// One ConfigMap's data: the subject, its agent list, its display name, and
-/// its `(channel, platform user ID)` handle pairs.
 struct SubjectRow {
     subject: String,
     agents: Vec<String>,
@@ -65,7 +38,6 @@ struct SubjectRow {
     display_name: Option<String>,
 }
 
-/// Parse and validate one ConfigMap, independently of every other.
 fn parse_configmap(data: &BTreeMap<String, String>) -> Result<SubjectRow, String> {
     let subject = data
         .get("subject")
@@ -107,16 +79,8 @@ fn parse_configmap(data: &BTreeMap<String, String>) -> Result<SubjectRow, String
     })
 }
 
-/// Build the table one delivery carries, plus the errors it raised. The
-/// returned table is the whole truth: a subject absent here is revoked,
-/// whether the operator deleted the ConfigMap or broke it.
-///
-/// A handle claimed by two subjects is absent for both and reported, so the
-/// operator can fix the binding instead of one person silently receiving the
-/// other's messages.
 pub fn apply_delivery(cms: &[ConfigMap]) -> (IdentityTable, Vec<RowError>) {
     let mut by_subject: HashMap<String, Vec<String>> = HashMap::new();
-    // (channel, handle) → the subjects claiming it, in delivery order.
     let mut handle_claims: HashMap<(String, String), Vec<String>> = HashMap::new();
     let mut names = HashMap::new();
     let mut errors = Vec::new();
@@ -145,7 +109,6 @@ pub fn apply_delivery(cms: &[ConfigMap]) -> (IdentityTable, Vec<RowError>) {
         }
     }
 
-    // A handle two subjects claim resolves to neither.
     let mut handles = HashMap::new();
     for ((channel, handle), subjects) in handle_claims {
         if subjects.len() == 1 {

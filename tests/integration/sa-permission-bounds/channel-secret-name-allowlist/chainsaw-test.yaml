@@ -19,14 +19,8 @@ spec:
   bindings:
     - name: tenant_ns
       value: (join('-', ['tenant', random('[a-z0-9]{8}')]))
-    # A neighbouring tenant. Never created: impersonation needs no real SA,
-    # and the point is that the namespace segment of the username is what
-    # the policy reads.
     - name: foreign_ns
       value: (join('-', ['tenant', random('[a-z0-9]{8}')]))
-    # Eval'd by every step: renders the channel chart for tailnet into
-    # $TENANT_NS and sets SA (the channel pod's ServiceAccount) and IDENTITY (its
-    # TS_KUBE_SECRET), leaving the render in $RENDER.
     - name: channel_names
       value: |
         REPO_ROOT=$(git rev-parse --show-toplevel)
@@ -91,8 +85,6 @@ spec:
       try:
         - sleep:
             duration: 5s
-    # Runs before the accept below and claims the SAME name, so the only thing
-    # that can refuse it is the namespace clause.
     - name: a-same-named-channel-sa-from-another-namespace-is-refused
       try:
         - script:

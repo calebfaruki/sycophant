@@ -1,26 +1,11 @@
-//! Per-listener credential classes.
-//!
-//! Each external listener serves exactly one credential class: 9091 accepts
-//! only person tokens, 9092 only channel ServiceAccount tokens, 9090
-//! (internal) only harness SA tokens. A per-class interceptor stamps the
-//! listener kind onto the request extensions so handlers branch on the
-//! stamped class and never on the credential's shape.
-
 use tonic::service::{Interceptor, InterceptorLayer};
 
-/// The credential class a listener demands. `Copy` so the per-request layer
-/// can stamp it cheaply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListenerClass {
-    /// A person token (OIDC subject) on the app/terminal-client listener.
     PersonToken,
-    /// A `ch-<channel>` ServiceAccount token on the channel listener.
     ChannelToken,
 }
 
-/// Layer stamping `class` on every request's extensions. It verifies
-/// nothing — the credential class is a property of the socket, not of the
-/// request.
 #[allow(clippy::result_large_err)]
 pub fn class_layer(class: ListenerClass) -> InterceptorLayer<impl Interceptor + Clone> {
     InterceptorLayer::new(move |mut req: tonic::Request<()>| {
@@ -41,7 +26,6 @@ mod tests {
     async fn the_layer_stamps_the_class_on_the_extensions() {
         use http_body_util::{BodyExt, Full};
 
-        // An inner service that echoes the extensions' class back.
         let inner = tower::service_fn(|req: Request<Body>| async move {
             let class: ListenerClass = *req
                 .extensions()

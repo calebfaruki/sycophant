@@ -1,18 +1,7 @@
-//! Shared PodSpec fragments. Centralizes the security-load-bearing pieces
-//! every sycophant capability-job pod needs so the controllers that spawn them
-//! can't drift.
-
 use k8s_openapi::api::core::v1::{
     ProjectedVolumeSource, ServiceAccountTokenProjection, Volume, VolumeMount, VolumeProjection,
 };
 
-/// Build the projected single-audience SA-token `Volume` + read-only
-/// `VolumeMount` pair a capability-job pod mounts at the kubelet default path. The
-/// token carries exactly `audience`; paired with
-/// `automountServiceAccountToken=false` on the PodSpec (kept at the call
-/// site) it replaces the kubelet default token. The path, expiration, and
-/// read-only mount are fixed here so the spawners can't diverge on the
-/// trust boundary.
 pub fn sa_token_volume(volume_name: &str, audience: &str) -> (Volume, VolumeMount) {
     let volume = Volume {
         name: volume_name.to_string(),
@@ -42,9 +31,6 @@ pub fn sa_token_volume(volume_name: &str, audience: &str) -> (Volume, VolumeMoun
 mod tests {
     use super::*;
 
-    /// Pull the single projected SA-token projection out of the Volume so
-    /// the audience/expiration assertions read the value the pod actually
-    /// mounts, not a fixture echo.
     fn token_projection(volume: &Volume) -> &ServiceAccountTokenProjection {
         volume
             .projected
@@ -60,10 +46,6 @@ mod tests {
             .expect("sa-token projection")
     }
 
-    /// The projected token must carry exactly the requested single audience
-    /// and the fixed 3600s expiration. The mount must reference the Volume by
-    /// name, sit at the kubelet default path clients read from, and be
-    /// read-only.
     #[test]
     fn sa_token_volume_projects_audience_and_expiry_read_only_at_kubelet_path() {
         let (volume, mount) = sa_token_volume("relay-sa-token", "relay.internal");

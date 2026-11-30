@@ -1,26 +1,7 @@
-//! The relay refuses to serve when it cannot reach the API server.
-//!
-//! An unsynced identity table is empty, so it lists no agents and no
-//! handle resolves. Serving in that state is silent and useless — callers are
-//! refused for the wrong reason, and no retry ever runs. The relay must exit
-//! instead and let the kubelet's restart backoff be the retry.
-//!
-//! This is a binary-level test because the behavior lives in `main`'s control
-//! flow around a live watcher, which no in-process harness reaches. Cargo
-//! builds the binary before running integration tests and hands its path to
-//! `CARGO_BIN_EXE_relay-controller`, so there is no build prerequisite and no
-//! extra dev-dependency.
-//!
-//! With an unreachable apiserver the identity watcher, the only one awaited,
-//! times out and its timeout names the exit.
-
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// A kubeconfig whose server is a closed local port: client construction
-/// succeeds offline, every request then fails to connect, so every watcher's
-/// initial list never completes and a sync timeout fires.
 const UNREACHABLE_KUBECONFIG: &str = r#"apiVersion: v1
 kind: Config
 clusters:
@@ -54,8 +35,6 @@ fn relay_exits_nonzero_when_a_watcher_never_syncs() {
         .spawn()
         .expect("spawn relay-controller");
 
-    // The in-process budget is 10s; allow double before calling it a hang so
-    // a loaded machine does not turn a real pass into a flake.
     let deadline = Instant::now() + Duration::from_secs(20);
     let status = loop {
         match child.try_wait().expect("try wait") {
@@ -82,8 +61,6 @@ fn relay_exits_nonzero_when_a_watcher_never_syncs() {
         .read_to_string(&mut stderr)
         .expect("read stderr");
 
-    // The exit must name a watcher initial sync as the cause, so an operator
-    // reading CrashLoopBackOff logs knows what to fix.
     assert!(
         stderr.contains("watcher initial sync"),
         "the exit must name a watcher sync as the cause; stderr was:\n{stderr}"

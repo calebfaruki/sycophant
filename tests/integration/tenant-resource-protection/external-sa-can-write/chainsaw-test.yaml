@@ -4,7 +4,7 @@ metadata:
   name: external-sa-can-write-network-policy
 spec:
   description: |
-    Pair test for the protect-* rules. The operator's cluster kubeconfig
+    Pair test for the protect-* rules. The sysadmin's cluster kubeconfig
     creates a NetworkPolicy in a tenant ns. That credential is neither a
     ServiceAccount in the namespace nor an issuer-prefixed IdP identity, so
     the match condition does not select it and admission succeeds.
@@ -25,7 +25,7 @@ spec:
           bindings:
             - name: tenant_ns
               value: ($tenant_ns)
-    - name: operator-credential-creates-netpol
+    - name: sysadmin-credential-creates-netpol
       try:
         - apply:
             template: true
@@ -33,7 +33,7 @@ spec:
               apiVersion: networking.k8s.io/v1
               kind: NetworkPolicy
               metadata:
-                name: operator-credential-netpol
+                name: sysadmin-credential-netpol
                 namespace: ($tenant_ns)
               spec:
                 podSelector: {}
@@ -42,5 +42,5 @@ spec:
               apiVersion: networking.k8s.io/v1
               kind: NetworkPolicy
               metadata:
-                name: operator-credential-netpol
+                name: sysadmin-credential-netpol
                 namespace: ($tenant_ns)

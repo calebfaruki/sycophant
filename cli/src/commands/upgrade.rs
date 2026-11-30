@@ -1,24 +1,11 @@
-//! `sycoadm upgrade [--check]` — operator command: validate the cluster, upgrade
-//! the cluster chart, then re-provision every tenant through its provision
-//! command. No helm runs on the host against a tenant.
-//!
-//! Any failed cluster or tenant check exits non-zero with nothing applied, and
-//! the first failure while applying stops the run. `--check` reports and
-//! applies nothing. Host/toolchain prereqs live in `sycoadm setup`, not here.
-
 use crate::cli::UpgradeCmd;
 use crate::commands::command;
 use crate::commands::common::{ok, step, warn};
-use crate::commands::operator::Operator;
+use crate::commands::sysadmin::Sysadmin;
 use crate::commands::up;
 use crate::runner::{run_output, run_passthrough, run_silent};
 use crate::scope::Scope;
 
-// Every Kyverno policy the cluster chart renders, paired with the resource that
-// resolves it. A policy missing from this list is one the gate would let a
-// broken cluster carry through an upgrade, so it tracks the chart's policy set
-// exactly. Resources are spelled in full: the CEL policy types are split across
-// four kinds and no one short name covers them.
 const KYVERNO_POLICIES: &[(&str, &str)] = &[
     (
         "validatingpolicies.policies.kyverno.io",
@@ -115,8 +102,6 @@ const SELF_SERVICE_POLICIES: &[(&str, &str)] = &[
     ),
 ];
 
-/// The Kyverno policies the deployed cluster release renders: every base
-/// policy, plus the self-service ones when `self_service` is on.
 fn kyverno_policies(self_service: bool) -> Vec<(&'static str, &'static str)> {
     let extra: &[(&str, &str)] = if self_service {
         SELF_SERVICE_POLICIES
@@ -126,9 +111,6 @@ fn kyverno_policies(self_service: bool) -> Vec<(&'static str, &'static str)> {
     KYVERNO_POLICIES.iter().chain(extra).copied().collect()
 }
 
-/// Whether `values`, the deployed release's `helm get values --all -o json`,
-/// turns selfService on. Read from the deployed release, not the chart:
-/// upgrade runs with --reuse-values.
 fn self_service_enabled(values: &str) -> Result<bool, String> {
     let v: serde_json::Value = serde_json::from_str(values)
         .map_err(|e| format!("cluster release values are not JSON: {e}"))?;
@@ -138,8 +120,6 @@ fn self_service_enabled(values: &str) -> Result<bool, String> {
 pub(crate) fn run(cmd: UpgradeCmd) -> Result<(), String> {
     let scope = Scope::global()?;
 
-    // Validate cluster + every tenant. Read-only; collect every failure before
-    // deciding whether to apply.
     step("Cluster upgrade safety checks");
     let mut cluster_fails = Vec::new();
     require(
@@ -179,11 +159,6 @@ pub(crate) fn run(cmd: UpgradeCmd) -> Result<(), String> {
             .all(|(resource, name)| policy_ready(resource, name)),
         "Kyverno policies not Ready \u{2014} check `kubectl get vpol,mpol,gpol`",
     );
-    // No-downgrade guard: `sycoadm upgrade` applies the charts bundled in THIS
-    // binary, so a sycoadm older than the cluster would roll the platform back.
-    // (The release-present check above covers a missing release, so skew is only
-    // checked when a version is readable.) Compares via version_gte, not full
-    // semver precedence — pre-release ordering isn't worth a crate for `x.y.z` tags.
     if let Some(cluster_ver) = cluster_app_version() {
         let cli_ver = env!("CARGO_PKG_VERSION");
         require(
@@ -224,19 +199,10 @@ pub(crate) fn run(cmd: UpgradeCmd) -> Result<(), String> {
         return Ok(());
     }
 
-    // Apply. Cluster first: the upgrade ordering is enforced by this sequence,
-    // not by any runtime version guard.
-    //
-    // Deliver THIS binary's charts, not the stale ones a prior `setup`/`up` left in
-    // the config root. A new top-level `required` chart value needs a `values.yaml`
-    // default, else the `--reuse-values` render below fails.
     crate::sync::extract_assets(&scope)?;
     step("Upgrading cluster");
     let dir = scope.cluster_chart_dir();
     let cluster_chart = dir.to_string_lossy().into_owned();
-    // `--reuse-values` carries the operator's setup-time overrides forward; a
-    // bare upgrade re-renders from chart values.yaml and drops the `idp` values
-    // the schema marks `required`.
     run_passthrough(
         "helm",
         &[
@@ -254,7 +220,7 @@ pub(crate) fn run(cmd: UpgradeCmd) -> Result<(), String> {
     ok("cluster upgraded");
 
     if !plans.is_empty() {
-        let op = Operator::login(&scope.oidc_dir())?;
+        let op = Sysadmin::login(&scope.oidc_dir())?;
         for (ns, capacity) in &plans {
             step(&format!("Re-provisioning tenant `{ns}`"));
             let tenant = Scope::for_tenant(ns)?;
@@ -281,7 +247,6 @@ fn skipped_result(skipped: &[Skip]) -> Result<(), String> {
     ))
 }
 
-/// The memory quota a provision command generated for the tenant.
 fn tenant_capacity(ns: &str) -> Option<String> {
     run_output(
         "kubectl",
@@ -299,7 +264,6 @@ fn tenant_capacity(ns: &str) -> Option<String> {
     .filter(|c| !c.is_empty())
 }
 
-// Local copy of setup::require; unify only if a 3rd caller appears.
 fn require(fails: &mut Vec<String>, label: &str, present: bool, detail: &str) {
     if present {
         ok(label);
@@ -308,15 +272,8 @@ fn require(fails: &mut Vec<String>, label: &str, present: bool, detail: &str) {
     }
 }
 
-// -- pure helpers (unit-tested; the shell wrappers below are covered live) --
-
-/// A tenant that cannot be re-provisioned, with the reasons why.
 type Skip = (String, Vec<String>);
 
-/// Split `<name> <cleanup label>` lines into the tenants to re-provision with
-/// their capacity, the ones that cannot be (which abort the run), and the
-/// suspended ones. A suspended tenant is never re-provisioned, which would
-/// restart it before Kyverno deletes it, and aborts nothing.
 fn reprovision_plan(
     kubectl_out: &str,
     capacity: impl Fn(&str) -> Option<String>,
@@ -344,8 +301,6 @@ fn reprovision_plan(
     (plans, skipped, suspended)
 }
 
-/// Combine cluster + per-tenant validation failures into one message, or `None`
-/// when everything passed.
 fn summarize_failures(cluster: &[String], tenants: &[(String, Vec<String>)]) -> Option<String> {
     if cluster.is_empty() && tenants.is_empty() {
         return None;
@@ -367,8 +322,6 @@ fn summarize_failures(cluster: &[String], tenants: &[(String, Vec<String>)]) -> 
     ))
 }
 
-// -- shell wrappers (read-only) --
-
 const TENANT_NAMESPACES_JSONPATH: &str = "jsonpath={range .items[*]}{.metadata.name}{\" \"}{.metadata.labels.cleanup\\.kyverno\\.io/ttl}{\"\\n\"}{end}";
 
 fn kubectl_tenant_namespaces() -> Result<String, String> {
@@ -386,8 +339,6 @@ fn kubectl_tenant_namespaces() -> Result<String, String> {
     .map_err(|e| format!("aborting: cannot list tenant namespaces ({e}); nothing applied"))
 }
 
-/// Readiness of one Kyverno policy, reported as a boolean at
-/// `.status.conditionStatus.ready` by every kind that reports it at all.
 fn policy_ready(resource: &str, name: &str) -> bool {
     run_output(
         "kubectl",
@@ -402,8 +353,6 @@ fn policy_ready(resource: &str, name: &str) -> bool {
     .is_ok_and(|s| s.trim() == "true")
 }
 
-/// The `sycophant` cluster release's appVersion from helm metadata, or `None`
-/// if the release is absent/unreadable (the release-present check covers that).
 fn cluster_app_version() -> Option<String> {
     let out = run_output("helm", &["list", "-n", "sycophant-system", "-o", "json"]).ok()?;
     let releases: serde_json::Value = serde_json::from_str(&out).ok()?;
@@ -415,8 +364,6 @@ fn cluster_app_version() -> Option<String> {
         .map(str::to_string)
 }
 
-/// True when semver `a` >= `b`, comparing numeric MAJOR.MINOR.PATCH (so 0.10 > 0.9).
-/// Missing/non-numeric parts count as 0.
 fn version_gte(a: &str, b: &str) -> bool {
     fn parts(v: &str) -> (u64, u64, u64) {
         let mut it = v
@@ -460,7 +407,7 @@ mod tests {
     #[test]
     fn self_service_is_read_from_the_deployed_release_values() {
         assert!(
-            self_service_enabled(r#"{"selfService":{"enabled":true,"operator":"x"}}"#).unwrap()
+            self_service_enabled(r#"{"selfService":{"enabled":true,"sysadmin":"x"}}"#).unwrap()
         );
         assert!(!self_service_enabled(r#"{"selfService":{"enabled":false}}"#).unwrap());
         assert!(
@@ -481,7 +428,6 @@ mod tests {
     fn version_gte_orders_numerically_not_lexically() {
         assert!(version_gte("0.1.0", "0.1.0"), "equal is allowed");
         assert!(version_gte("0.2.0", "0.1.0"), "newer sycoadm is allowed");
-        // Versions compare numerically, not as strings: a downgrade must not slip through.
         assert!(
             !version_gte("0.1.0", "0.2.0"),
             "older sycoadm must be blocked"
@@ -499,7 +445,6 @@ mod tests {
             TENANT_NAMESPACES_JSONPATH.contains("{.metadata.labels.cleanup\\.kyverno\\.io/ttl}"),
             "{TENANT_NAMESPACES_JSONPATH}"
         );
-        // An active tenant has no cleanup label, so its line ends after the name.
         let (plans, skipped, suspended) =
             reprovision_plan("tenant-active \ntenant-gone 2026-11-01T000000Z\n", |_| {
                 Some("s".to_string())
@@ -522,7 +467,6 @@ mod tests {
             ),
         ];
         let msg = summarize_failures(&[], &tenants).expect("must abort when any ns fails");
-        // Report ALL failing namespaces, not just the first.
         assert!(msg.contains("alpha"), "missing alpha: {msg}");
         assert!(msg.contains("beta"), "missing beta: {msg}");
         assert!(

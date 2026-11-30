@@ -1,11 +1,3 @@
-//! The runtime streams output as it runs, not after the child exits.
-//!
-//! A frame must leave the producer while the child is still running. The pure
-//! buffer-to-frames seam operates on already-complete buffers and cannot witness
-//! this — it passes trivially for a buffer-then-slice implementation. This test
-//! exercises the streaming boundary, `execute::stream_frames`, and fails unless
-//! frames are emitted incrementally.
-
 use proto_common::tool_result_frame::Frame;
 use shared::scrub::ScrubSet;
 use std::path::Path;
@@ -18,20 +10,8 @@ fn no_scrub() -> ScrubSet {
     ScrubSet::from_env_var("__UNSET_LIVENESS_TEST_SCRUB__")
 }
 
-// A stdout frame is emitted while the child is still running.
-//
-// The child writes+flushes one stdout line, then blocks in `sleep` WITHOUT
-// exiting or closing its stdout. A buffer-then-emit producer (`read_to_end`,
-// then `frames_for`, then send) cannot emit anything until stdout hits EOF,
-// which the still-alive child defers for the whole sleep — so no frame arrives
-// within the timeout and the `recv` expect reds. An incremental producer
-// forwards the line the instant the reader yields it, so the frame arrives in
-// milliseconds, well before the child terminates.
 #[tokio::test]
 async fn a_stdout_frame_is_emitted_while_the_child_is_still_running() {
-    // `sh`'s `echo` builtin write()s the line to the pipe and flushes before the
-    // next command runs; `sleep 30` then holds the process — and its open
-    // stdout — alive so a buffered reader cannot reach EOF.
     let mut cmd = tokio::process::Command::new("sh");
     cmd.arg("-c").arg("echo first line; sleep 30");
 
@@ -71,18 +51,12 @@ async fn a_stdout_frame_is_emitted_while_the_child_is_still_running() {
         ),
     }
 
-    // The frame was observed mid-run: the producer is still supervising the
-    // running child (blocked in `sleep 30`), not finished. A post-exit buffered
-    // emit could only have reached this line after the 30s sleep, which the 3s
-    // timeout above already excluded.
     assert!(
         !handle.is_finished(),
         "the stdout frame was observed before the child terminated — the producer must \
          still be supervising the running child"
     );
 
-    // Cleanup: fire the cancel cascade so the child is SIGKILLed and reaped and
-    // the producer returns, rather than leaving `sleep 30` running.
     cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
 }

@@ -1,6 +1,3 @@
-//! Shared `#[cfg(test)]` test doubles reachable across the crate's unit-test
-//! modules.
-
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -24,21 +21,16 @@ use crate::dispatch::{ActiveJob, DispatchState};
 use crate::instructions::Instructions;
 use crate::tool_router::ToolRouter;
 
-/// The agent name used by test routers/instructions.
 pub(crate) const TEST_AG: &str = "ag";
 pub(crate) const ALICE: &str = "https://issuer.example#alice";
 pub(crate) const BOB: &str = "https://issuer.example#bob";
 
-/// An empty-agent instructions over a throwaway temp dir. The dir is leaked so
-/// the returned `Arc<Instructions>` can outlive this call; tests that need populated
-/// content build their own `Instructions` directly.
 pub(crate) fn test_instructions() -> Arc<Instructions> {
     let root = tempfile::TempDir::new().unwrap().keep();
     std::fs::create_dir_all(root.join(TEST_AG)).unwrap();
     Arc::new(Instructions::new(root))
 }
 
-/// A toolset tool with no args.
 pub(crate) fn t(name: &str) -> ToolDecl {
     ToolDecl {
         name: name.into(),
@@ -47,7 +39,6 @@ pub(crate) fn t(name: &str) -> ToolDecl {
     }
 }
 
-/// Scope `router` to one toolset "ts" holding `tools`.
 pub(crate) fn seed(router: ToolRouter, tools: Vec<ToolDecl>) -> ToolRouter {
     let router =
         router.with_toolset_scope(vec!["ts".to_string()], std::collections::HashMap::new());
@@ -63,8 +54,6 @@ pub(crate) fn seed(router: ToolRouter, tools: Vec<ToolDecl>) -> ToolRouter {
     router
 }
 
-/// The agent state opened over `root` (a compact keeps 10 archives). Opens
-/// on its own thread and runtime, so sync and async tests can both call it.
 pub(crate) fn open_agent_state(root: std::path::PathBuf) -> AgentState {
     std::thread::spawn(move || {
         tokio::runtime::Builder::new_current_thread()
@@ -78,14 +67,10 @@ pub(crate) fn open_agent_state(root: std::path::PathBuf) -> AgentState {
     .unwrap()
 }
 
-/// The agent state over a fresh empty temp dir. The dir is leaked, like
-/// [`test_instructions`]'s.
 pub(crate) fn empty_agent_state() -> AgentState {
     open_agent_state(tempfile::TempDir::new().unwrap().keep())
 }
 
-/// A conversation log over a fresh temp dir. The dir is leaked, like
-/// [`test_instructions`]'s.
 pub(crate) fn throwaway_log() -> ConversationLog {
     ConversationLog::new(Arc::new(LocalFsStore::new(
         tempfile::TempDir::new().unwrap().keep(),
@@ -110,7 +95,6 @@ pub(crate) async fn wait_until(what: &str, cond: impl Fn() -> bool) {
     }
 }
 
-/// A router over [`test_instructions`] and `agent_state`, with no relay.
 pub(crate) fn test_router(agent_state: Arc<AgentState>) -> Arc<ToolRouter> {
     Arc::new(ToolRouter::new(
         test_instructions(),
@@ -136,17 +120,12 @@ pub(crate) fn text_msg(role: &str, text: &str) -> Message {
     }
 }
 
-/// What the test store's `archive` does in place of logrotate.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ArchiveStep {
-    /// conversation.log becomes conversation.log.1.gz; Ok.
     RenameOk,
-    /// Nothing on disk changes; Err.
     ErrUntouched,
 }
 
-/// A store on a real LocalFsStore that stands in for logrotate in
-/// `archive` and can refuse every append.
 pub(crate) struct ArchiveStub {
     inner: LocalFsStore,
     root: PathBuf,
@@ -201,21 +180,16 @@ impl ConversationStore for ArchiveStub {
     }
 }
 
-/// A shared, ordered log of what happened in a test, so a test can order
-/// relay requests against pod claims and model turns.
 pub(crate) type EventLog = Arc<Mutex<Vec<String>>>;
 
 pub(crate) fn event_log() -> EventLog {
     Arc::new(Mutex::new(Vec::new()))
 }
 
-/// How the scripted relay answers one `send_server_request_and_await`.
 pub(crate) enum RelayAnswer {
     Outcome(ServerRequestOutcome),
     Err(String),
-    /// Never answers; only the caller dropping the future ends the wait.
     Never,
-    /// Fires the token, then answers `{"approved":true}` in the same poll.
     ApproveAndCancel(CancellationToken),
 }
 
@@ -228,7 +202,6 @@ impl RelayAnswer {
     }
 }
 
-/// One `send_server_request_and_await` the relay received.
 #[derive(Clone, Debug)]
 pub(crate) struct RelayRequest {
     pub(crate) method: String,
@@ -244,10 +217,6 @@ struct ScriptedRelayState {
     sub_agent_events: Vec<SubAgentEvent>,
 }
 
-/// A relay whose clones share one record and one script. Each
-/// `send_server_request_and_await` is recorded, logged as
-/// `request <method>` to the event log when one is set, and answered by the
-/// next script entry. An empty script answers `Result("{}")`.
 #[derive(Clone, Default)]
 pub(crate) struct ScriptedRelay {
     state: Arc<Mutex<ScriptedRelayState>>,
@@ -270,7 +239,6 @@ impl ScriptedRelay {
         self
     }
 
-    /// The requests received for `method`, in order.
     pub(crate) fn requests_for(&self, method: &str) -> Vec<RelayRequest> {
         self.state
             .lock()
@@ -282,12 +250,10 @@ impl ScriptedRelay {
             .collect()
     }
 
-    /// The entries sent through the message hook, in order.
     pub(crate) fn entries(&self) -> Vec<(EntryKind, String)> {
         self.state.lock().unwrap().entries.clone()
     }
 
-    /// The sub-agent events sent, in order.
     pub(crate) fn sub_agent_events(&self) -> Vec<SubAgentEvent> {
         self.state.lock().unwrap().sub_agent_events.clone()
     }
@@ -356,9 +322,6 @@ impl RelayRpc for ScriptedRelay {
     }
 }
 
-/// A model seam whose clones share one script of turns. Each `turn` call
-/// replays the next scripted event list. An exhausted script fails the turn.
-/// Every request received is recorded, in order, across clones.
 #[derive(Clone, Default)]
 pub(crate) struct ScriptedTurns {
     turns: Arc<Mutex<VecDeque<Vec<TurnEvent>>>>,
@@ -394,7 +357,6 @@ impl InferenceRpc for ScriptedTurns {
     }
 }
 
-/// A sink that records every streamed item.
 pub(crate) struct CapturingSink(pub(crate) Vec<StreamItem>);
 
 #[async_trait]
@@ -415,8 +377,6 @@ impl TurnSource for ScriptedSource {
     }
 }
 
-/// A turn source whose `next_event` never resolves: a model that connected
-/// and then went silent.
 pub(crate) struct ParkedSource;
 
 #[async_trait]
@@ -426,8 +386,6 @@ impl TurnSource for ParkedSource {
     }
 }
 
-/// A model turn that ends with `stop` after proposing `calls`, each given as
-/// `(id, name, input_json)`.
 pub(crate) fn complete_turn(
     stop: proto_common::StopReason,
     text: &str,
@@ -471,15 +429,6 @@ pub(crate) fn text_delta_of(item: &StreamItem) -> Option<&str> {
     }
 }
 
-// ---- In-process dispatch rig ----
-//
-// The `Source::Toolset` arm runs tool calls through the in-process
-// `DispatchState`. These helpers stand that dispatcher up against a simulated
-// tool-job pod: the pod helpers claim the enqueued call and feed scripted
-// frames through the real `forward_result_frames` seam.
-
-/// A dispatcher with no kube client over the toolsets `names`, each a warm
-/// keepalive entry.
 pub(crate) fn in_process_dispatch(names: &[&str]) -> Arc<DispatchState> {
     let entry = ToolsetEntry {
         image: Some("git:local".to_string()),
@@ -504,7 +453,6 @@ pub(crate) fn in_process_dispatch(names: &[&str]) -> Arc<DispatchState> {
     )
 }
 
-/// Seed the warm keepalive Job `begin_call` attaches `tool`'s calls to.
 pub(crate) async fn seed_job(dispatch: &Arc<DispatchState>, tool: &str, job_id: &str) {
     dispatch
         .set_active_job(ActiveJob {
@@ -517,11 +465,8 @@ pub(crate) async fn seed_job(dispatch: &Arc<DispatchState>, tool: &str, job_id: 
         .await;
 }
 
-/// The call a pod claimed: its minted call_id.
 pub(crate) type PodCapture = Arc<Mutex<Option<String>>>;
 
-/// Poll `dequeue_call` for `(tool, job_id)`, record the claimed call's id in
-/// `captured` and return it.
 pub(crate) async fn claim_call(
     dispatch: &Arc<DispatchState>,
     tool: &str,
@@ -552,8 +497,6 @@ pub(crate) fn done_terminal() -> ToolResultFrame {
     }
 }
 
-/// Spawn a pod that claims the call for `(tool, job_id)`, then feeds `frames`
-/// through `forward_result_frames`.
 pub(crate) fn spawn_pod(
     dispatch: &Arc<DispatchState>,
     tool: &str,
@@ -577,8 +520,6 @@ pub(crate) fn spawn_pod(
     captured
 }
 
-/// Spawn a pod that claims the call for `(tool, job_id)` but streams no
-/// result — used where only the cancel path ends the wait.
 pub(crate) fn spawn_claiming_pod(
     dispatch: &Arc<DispatchState>,
     tool: &str,
@@ -595,7 +536,6 @@ pub(crate) fn spawn_claiming_pod(
     captured
 }
 
-/// Block until the pod has claimed its call, returning the captured id.
 pub(crate) async fn claimed(capture: &PodCapture) -> String {
     wait_until("the pod claims its call", || {
         capture.lock().unwrap().is_some()

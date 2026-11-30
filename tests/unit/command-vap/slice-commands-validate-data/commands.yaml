@@ -12,7 +12,6 @@ data:
   image: "ghcr.io/sycophant-md/git@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   tool.git-status.description: "Show the working tree status."
 ---
-# A nine-hex suffix is not a <10hex> name.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -95,7 +94,6 @@ metadata:
     app.kubernetes.io/part-of: sycophant
 data:
 ---
-# A user reap carries no data by design.
 apiVersion: v1
 kind: ConfigMap
 metadata:

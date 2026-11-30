@@ -1,5 +1,3 @@
-# Denied: the creator ag-sub is itself a sub-agent. It dispatches its own child
-# subsub. Every other rule is met.
 apiVersion: batch/v1
 kind: Job
 metadata:

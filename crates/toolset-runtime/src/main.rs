@@ -9,12 +9,8 @@ use toolset_runtime::parts::IMAGE_ROOT;
 use toolset_runtime::ToolJobService;
 use tracing::info;
 
-/// The port every capability-job pod serves its `Job` service on. The
-/// per-agent headless Service and the harness egress policy target it.
 const TOOL_JOB_PORT: u16 = 9090;
 
-/// Idle window a keepalive pod stays warm with no dial before it exits. Matches
-/// the harness's keepalive idle bound.
 const KEEPALIVE_IDLE_SECONDS: u64 = 600;
 
 #[tokio::main]
@@ -26,18 +22,10 @@ async fn main() -> anyhow::Result<()> {
 
     info!(%tool_name, keepalive, "starting toolset-runtime server");
 
-    // Stage every toolset Secret to its target before serving, so a credential
-    // that never landed fails the pod rather than looking like a running start.
     stage_credentials()?;
     std::fs::create_dir_all(IMAGE_ROOT)
         .map_err(|e| anyhow::anyhow!("image scratch directory {IMAGE_ROOT}: {e}"))?;
 
-    // The pod is a pure server: the harness dials it, sends the tool-call
-    // assignment as the first message on the held stream and reads result
-    // frames back. Closing the stream cancels the call. The pod pings the
-    // harness, so a harness that stops answering closes its calls' streams.
-    // Ingress is netpol-scoped to the same-agent harness, so the surface
-    // authenticates structurally.
     let service = ToolJobService::new(tool_name, IMAGE_ROOT);
     let watcher = service.shutdown_watcher();
     let addr = ([0, 0, 0, 0], TOOL_JOB_PORT).into();
@@ -62,16 +50,6 @@ struct CredentialMapEntry {
     target: String,
 }
 
-/// Copy each staged credential to its target and set mode `0o600`, before any
-/// tool runs. A credential that never landed must not look like a successful
-/// start, so an unparseable map or a filesystem refusal fails the job naming
-/// the cause.
-///
-/// TODO: a target in the shared workspace volume (`/workspace/x`, a `..` path,
-/// or a symlink in the image) copies the credential onto that volume, where it
-/// outlives the job and other toolsets' jobs read it unscrubbed. To be fixed
-/// with eBPF: a BPF LSM `file_open` hook that refuses this process writing a
-/// credential anywhere but the pod's private scratch filesystem.
 fn stage_credentials() -> anyhow::Result<()> {
     let json = match env::var("TOOLSET_CREDENTIAL_MAP") {
         Ok(v) if !v.is_empty() => v,
@@ -139,8 +117,6 @@ mod tests {
         }
     }
 
-    /// A toolset with two Secrets stages both: every entry of the map lands at
-    /// its own target with mode 0600, not only the first.
     #[test]
     #[serial]
     fn stage_credentials_stages_every_entry_with_0600() {
@@ -180,7 +156,6 @@ mod tests {
         }
     }
 
-    /// A `tracing` writer that keeps every emitted line in memory.
     #[derive(Clone, Default)]
     struct CapturedLogs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -207,8 +182,6 @@ mod tests {
         }
     }
 
-    /// Run `stage_credentials` with `value` verbatim in the environment and
-    /// return what it logged alongside its outcome.
     fn staged_raw(value: &str) -> (anyhow::Result<()>, String) {
         let logs = CapturedLogs::default();
         let subscriber = tracing_subscriber::fmt()
@@ -221,26 +194,16 @@ mod tests {
         (result, logs.text())
     }
 
-    /// Run `stage_credentials` with `map` in the environment and return what it
-    /// logged alongside its outcome.
     fn staged(map: serde_json::Value) -> (anyhow::Result<()>, String) {
         staged_raw(&map.to_string())
     }
 
-    /// The logs of a staging run that must succeed.
     fn staged_logs(map: serde_json::Value) -> String {
         let (result, logs) = staged(map);
         result.expect("staging must succeed");
         logs
     }
 
-    /// An empty credential map means the same thing as an absent one: this job
-    /// holds no Secret. It must stage nothing and say nothing — a parse
-    /// complaint on every Secret-less tool job is the log noise that trains
-    /// operators to ignore the warning that matters.
-    ///
-    /// Breaks if the emptiness guard is dropped and the empty string is handed
-    /// to the JSON parser.
     #[test]
     #[serial]
     fn an_empty_credential_map_stages_nothing_and_says_nothing() {
@@ -253,13 +216,6 @@ mod tests {
         );
     }
 
-    /// A malformed credential map means the controller and the runtime disagree
-    /// about the wire shape. A job that starts anyway runs tools without the
-    /// credential the call resolved, so the parse failure fails the job like
-    /// every other staging failure.
-    ///
-    /// Breaks if the parse error is warned about and skipped rather than
-    /// propagated.
     #[test]
     #[serial]
     fn a_malformed_credential_map_fails_staging_naming_the_cause() {
@@ -270,18 +226,10 @@ mod tests {
             .to_string();
         assert!(
             err.contains("TOOLSET_CREDENTIAL_MAP"),
-            "the error must name the variable the operator has to fix, got: {err}"
+            "the error must name the variable the sysadmin has to fix, got: {err}"
         );
     }
 
-    /// A credential target outside `$HOME` is normal: the convention target sits
-    /// on its own writable mount. The runtime attempts the copy and reports what
-    /// the filesystem did, so a target that stages successfully says nothing. A
-    /// spurious warning on every credentialed tool job trains operators to
-    /// ignore the one that matters.
-    ///
-    /// Breaks if the target is prechecked against a path prefix rather than
-    /// simply copied to.
     #[test]
     #[serial]
     fn writable_target_outside_home_stages_without_a_target_path_warning() {
@@ -308,12 +256,6 @@ mod tests {
         );
     }
 
-    /// The keep arm: staging that silently does nothing would pass the test
-    /// above. A credential that never landed must not look like a successful
-    /// start, so the job fails and the error names the target and the cause.
-    ///
-    /// Breaks if a copy failure is warned about and skipped rather than
-    /// propagated.
     #[cfg(unix)]
     #[test]
     #[serial]
@@ -346,7 +288,7 @@ mod tests {
             .to_string();
         assert!(
             err.contains(target.to_str().unwrap()),
-            "the error must name the target the operator has to fix, got: {err}"
+            "the error must name the target the sysadmin has to fix, got: {err}"
         );
         assert!(
             err.contains("Permission denied") || err.contains("denied"),

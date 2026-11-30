@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# Idempotent installer for the test and lint binaries (chainsaw, kyverno
-# CLI, shellcheck, shfmt, editorconfig-checker). Skips installs when binaries
-# are already on PATH at the right version.
-#
-# All five are prebuilt release files; nothing is compiled. Override the
-# install destination with `BIN_DIR=...`. Defaults to `~/.local/bin`, which
-# must be on your PATH (most modern shells include it by default).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,7 +10,6 @@ readonly KYVERNO_CLI_VERSION=1.19.1
 readonly SHELLCHECK_VERSION=0.11.0
 readonly SHFMT_VERSION=3.14.1
 readonly EC_VERSION=4.0.2
-# The release files' sha256 per platform, for the versions above.
 readonly CHAINSAW_SHA256="
 linux_amd64 295d226c89f126c0a97775d364be149f47a810c8a3f9829ee410583d0c1abe3c
 linux_arm64 fecf5f3ea74d11da2cd5d95a4c016d5d2543cbc4844ce21adf5e727e7ffd9e44
@@ -68,8 +60,6 @@ platform() {
   echo "${os}_${arch}"
 }
 
-# fetch <url> <file> <sums>: download, then refuse the file unless its sha256
-# is the one <sums> pins for this platform.
 fetch() {
   local url="$1" file="$2" sums="$3" want have
   want="$(awk -v p="$(platform)" '$1 == p {print $2}' <<<"$sums")"
@@ -85,9 +75,6 @@ fetch() {
   fi
 }
 
-# install_bin <bin> <version> <version-arg> <url> <sums> [member]: install
-# <bin> from <url> unless it is on PATH at <version>. With a member, <url> is
-# a tarball and the binary is <member> inside it.
 install_bin() {
   local bin="$1" version="$2" arg="$3" url="$4" sums="$5" member="${6:-}"
   if ! need_install "$bin" "$version" "$arg"; then
@@ -113,13 +100,11 @@ v="$CHAINSAW_VERSION"
 url="https://github.com/kyverno/chainsaw/releases/download/v$v/chainsaw_$(platform).tar.gz" # editorconfig-checker-disable-line
 install_bin chainsaw "$v" version "$url" "$CHAINSAW_SHA256" chainsaw
 
-# Kyverno names amd64 x86_64.
 v="$KYVERNO_CLI_VERSION"
 asset="$(platform | sed 's/amd64$/x86_64/')"
 url="https://github.com/kyverno/kyverno/releases/download/v$v/kyverno-cli_v${v}_${asset}.tar.gz" # editorconfig-checker-disable-line
 install_bin kyverno "$v" version "$url" "$KYVERNO_SHA256" kyverno
 
-# ShellCheck names its files <os>.<arch>, with x86_64 and aarch64.
 v="$SHELLCHECK_VERSION"
 asset="$(platform | sed 's/_amd64$/.x86_64/; s/_arm64$/.aarch64/')"
 url="https://github.com/koalaman/shellcheck/releases/download/v$v/shellcheck-v$v.${asset}.tar.gz" # editorconfig-checker-disable-line
@@ -130,7 +115,6 @@ v="$SHFMT_VERSION"
 url="https://github.com/mvdan/sh/releases/download/v$v/shfmt_v${v}_$(platform)" # editorconfig-checker-disable-line
 install_bin shfmt "$v" --version "$url" "$SHFMT_SHA256"
 
-# One universal build serves both macOS arches.
 v="$EC_VERSION"
 case "$(platform)" in
   darwin_*) asset=darwin-all ;;

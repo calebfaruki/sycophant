@@ -1,21 +1,4 @@
 {{- if include "sycophant.renderKyverno" . }}
-# Identity-keyed admission gate on Job CREATE, for every Job but a dispatch Job.
-# Keys on the creator's authenticated username
-# (system:serviceaccount:<ns>:ag-<agent>). On that event it mutates the Job's
-# pod template into the hardened isolation envelope, stamps the security labels
-# from the identity, and validates the result -- denying the Job on a missing
-# envelope element, an off-allowlist volume kind, an off-allowlist Secret name,
-# a wrong pinned ServiceAccount, or a bad job-kind.
-#
-# The mutate is additive: every envelope field is written through an optional so
-# it lands only where the creator left it absent. An explicitly hostile value is
-# therefore NOT sanitized -- it survives into the validate below and is denied
-# there. The identity labels are the deliberate exception: they are authored
-# from the unforgeable creating identity and overwrite any carried value.
-#
-# Mutating and validating are separate objects because CEL policies are typed by
-# action. The apiserver runs every mutating webhook before any validating one,
-# so the validate still sees the mutated template.
 apiVersion: policies.kyverno.io/v1
 kind: MutatingPolicy
 metadata:
@@ -30,11 +13,6 @@ spec:
   {{- include "sycophant.tenantJobCreateMatch" . | nindent 2 }}
   {{- include "sycophant.capabilityJobGateIdentity" . | nindent 2 }}
   mutations:
-    # Everything an apply configuration can express. Each envelope field is an
-    # optional that resolves to none when the creator already set it, so the
-    # merge adds and never overwrites. The identity labels are plain values
-    # because overwriting is the point: a map merges by key, so the creator's
-    # other labels survive and these two are authored here.
     - patchType: ApplyConfiguration
       applyConfiguration:
         expression: >-
@@ -89,12 +67,6 @@ spec:
               }
             }
           }
-    # `capabilities.drop` is an atomic list, which an apply configuration may
-    # not write at all, so the dropped capability set is a patch instead. It
-    # runs after the apply configuration above and reads the object that one
-    # produced, which is why `securityContext` can be assumed present. Still
-    # additive: a container that already names a drop set keeps it and answers
-    # to the validate.
     - patchType: JSONPatch
       jsonPatch:
         expression: >-
@@ -146,23 +118,14 @@ spec:
   {{- include "sycophant.capabilityJobGateIdentity" . | nindent 2 }}
     - name: volumes
       expression: "variables.pod.?volumes.orValue([])"
-    # The workspace the Job mounts: a sub-agent's parent's, read from the label
-    # the agent chart puts on the creator's ServiceAccount, otherwise the
-    # creator's own.
     - name: workspace
       expression: >-
         "ag-" + resource.get("v1", "serviceaccounts", request.namespace, "ag-" + variables.agent)
           .?metadata.?labels["sycophant.md/parent"].orValue(variables.agent) + "-workspace"
-    # Resolved only when a Secret is actually referenced: every use below sits
-    # behind a short-circuit, so a Job naming no Secret needs no allowlist
-    # object and an agent without one is not denied for that alone.
     - name: secrets
       expression: >-
         resource.get("v1", "configmaps", request.namespace,
           "ag-" + variables.agent + "-toolset-secrets").?data.orValue({})
-    # An inference Job may also reference the one Secret named by the `secret`
-    # key of its own model's ConfigMap, `inf-<key>`, where `<key>` is the
-    # Job's model label. Only that model's install writes the ConfigMap.
     - name: modelSecret
       expression: >-
         object.spec.template.metadata.?labels["sycophant.md/job-kind"].orValue("") == "inference"
@@ -199,10 +162,6 @@ spec:
       message: >-
         capability-job pod volumes must be one of configMap, secret, projected,
         emptyDir, downwardAPI, or persistentVolumeClaim.
-    # The workspace is the only claim a tool job mounts.
-    # Naming the claim outright is what keeps `ag-<agent>-conversation`
-    # out: the harness's conversation history must never be reachable from the
-    # untrusted runtime, which could otherwise forge it.
     - expression: >-
         variables.volumes.all(v,
           !has(v.persistentVolumeClaim)
@@ -211,10 +170,6 @@ spec:
         capability-job may mount only its workspace; every
         persistentVolumeClaim.claimName must be ag-<agent>-workspace, or
         ag-<parent>-workspace for a sub-agent.
-    # The harness mounts no ConfigMap into a tool job, so the approved set is
-    # empty and every reference is denied. Covers the same sites the Secret
-    # allowlist covers, because each is a way to read a ConfigMap's contents:
-    # volumes, projected sources, and env/envFrom on both container lists.
     - expression: >-
         variables.volumes.all(v, !has(v.configMap))
           && variables.volumes.all(v,

@@ -1,5 +1,3 @@
-//! Shared primitives used across the workspace.
-
 pub mod auth;
 pub mod configmap_watcher;
 pub mod grpc_client;
@@ -30,7 +28,6 @@ pub fn hardened_security_context() -> SecurityContext {
     }
 }
 
-/// Initialize a kube client. Errors if no cluster is reachable.
 pub async fn try_init_kube_client() -> Result<kube::Client, String> {
     let sa_token_exists = std::path::Path::new(auth::SA_TOKEN_PATH).exists();
     match kube::Client::try_default().await {
@@ -43,12 +40,6 @@ pub async fn try_init_kube_client() -> Result<kube::Client, String> {
     }
 }
 
-/// Retry an async operation up to `max_attempts` times with linear backoff.
-///
-/// Sleeps `attempt` seconds between failures (1s before retry 2, 2s before retry 3, ...).
-/// Returns the operation's `Ok` on first success. Returns the operation's last `Err`
-/// once `max_attempts` have been exhausted. The closure receives the 1-based attempt
-/// number so it can include it in error context.
 pub async fn retry_with_backoff<T, E, F, Fut>(
     max_attempts: u64,
     label: &str,
@@ -132,7 +123,6 @@ mod tests {
         let start = tokio::time::Instant::now();
         let _: Result<u64, String> =
             retry_with_backoff(2, "test", |_| async { Err("fail".to_string()) }).await;
-        // Sleeps only between attempts: max_attempts=2 sleeps once (1s), not twice.
         let elapsed = start.elapsed();
         assert!(
             elapsed < std::time::Duration::from_secs(2),

@@ -6,11 +6,10 @@ use crate::commands::command::{
     self, tenant_token, COMMAND_WRITER_VERBS, OWNER_ANNOTATION, TARGET_ANNOTATION,
 };
 use crate::commands::common::{step, warn};
-use crate::commands::operator::{self, Operator};
+use crate::commands::sysadmin::{self, Sysadmin};
 use crate::runner::{run_output, run_silent};
 use crate::scope::Scope;
 
-/// First 16 hex characters of SHA-256 of the identity.
 fn owner_hash(identity: &str) -> String {
     let digest = Sha256::digest(identity.as_bytes());
     format!(
@@ -19,18 +18,12 @@ fn owner_hash(identity: &str) -> String {
     )
 }
 
-/// `sycoadm tenant up -f <values.yaml>`: render the tenant provision command from
-/// the values and apply it. Its installer runs `helm upgrade --install`, so
-/// re-running it upgrades the tenant in place.
-///
-/// The operator logs in before the scope is computed: the login is the owner,
-/// and the owner is part of the tenant hash.
 pub(crate) fn run(values: &Values) -> Result<(), String> {
     let args = values.helm_args();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let manifest = command::render("tenant-provision", &args)?;
     let (name, capacity) = tenant_fields(&manifest)?;
-    let op = Operator::login(&Scope::global()?.oidc_dir())?;
+    let op = Sysadmin::login(&Scope::global()?.oidc_dir())?;
     let identity = op.kubeconfig()?.identity;
     let ns = command::resolve_tenant_ns(&command::tenant_namespaces()?, &identity, &name)?;
     let scope = Scope::for_tenant(&ns)?;
@@ -51,9 +44,6 @@ pub(crate) fn run(values: &Values) -> Result<(), String> {
     provision(&scope, &op, &manifest, &capacity)
 }
 
-/// The chosen name (from `sycophant.md/target`, never from `data.tenant`,
-/// which is the hash) and `capacity` a rendered tenant provision command
-/// carries.
 fn tenant_fields(manifest: &str) -> Result<(String, String), String> {
     let m: serde_json::Value =
         serde_yaml::from_str(manifest).map_err(|e| format!("rendered command is not YAML: {e}"))?;
@@ -70,9 +60,6 @@ fn tenant_fields(manifest: &str) -> Result<(String, String), String> {
     Ok((name, capacity))
 }
 
-/// The tenant provision command that re-provisions the existing tenant in
-/// scope at `capacity`. Its chosen name and owner are read back from the
-/// Namespace's annotations, so the hash stays the namespace's own.
 pub(crate) fn tenant_manifest(scope: &Scope, capacity: &str) -> Result<String, String> {
     let ns = scope.release_name()?;
     let out = run_output("kubectl", &["get", "namespace", &ns, "-o", "json"])?;
@@ -103,11 +90,9 @@ pub(crate) fn tenant_manifest(scope: &Scope, capacity: &str) -> Result<String, S
     )
 }
 
-/// Apply the tenant provision command for the tenant in scope, then let the
-/// operator write commands in its namespace.
 pub(crate) fn provision(
     scope: &Scope,
-    op: &Operator,
+    op: &Sysadmin,
     manifest: &str,
     capacity: &str,
 ) -> Result<(), String> {
@@ -120,11 +105,9 @@ pub(crate) fn provision(
     step(&format!("Provisioning tenant {ns}"));
     command::apply(op, "tenant", manifest)?;
 
-    operator::grant_command_writer(&ns, COMMAND_WRITER_VERBS, &op.kubeconfig()?.identity)
+    sysadmin::grant_command_writer(&ns, COMMAND_WRITER_VERBS, &op.kubeconfig()?.identity)
 }
 
-/// The capacity ResourceQuota is generated once with the namespace; a
-/// re-provision does not resize it.
 fn warn_capacity_unchanged(ns: &str, capacity: &str) {
     let current = run_output(
         "kubectl",
@@ -152,15 +135,15 @@ mod tests {
 
     #[test]
     fn tenant_fields_read_from_the_rendered_command() {
-        let f = "kind: ConfigMap\nmetadata:\n  name: provision-tenant-e07ba6258f\n  annotations: {sycophant.md/target: Default}\ndata: {tenant: e07ba6258f, capacity: 2Gi}\n";
+        let f = "kind: ConfigMap\nmetadata:\n  name: provision-tenant-6fbeeed656\n  annotations: {sycophant.md/target: Default}\ndata: {tenant: 6fbeeed656, capacity: 2Gi}\n";
         assert_eq!(
             tenant_fields(f).unwrap(),
             ("Default".to_string(), "2Gi".to_string())
         );
-        let spaced = "kind: ConfigMap\nmetadata:\n  annotations: {sycophant.md/target: Hello World}\ndata: {tenant: d5f1e46399, capacity: 2Gi}\n";
+        let spaced = "kind: ConfigMap\nmetadata:\n  annotations: {sycophant.md/target: Hello World}\ndata: {tenant: c4600f7cd3, capacity: 2Gi}\n";
         assert_eq!(tenant_fields(spaced).unwrap().0, "Hello World");
         assert!(
-            tenant_fields("kind: ConfigMap\ndata: {tenant: e07ba6258f, capacity: 2Gi}\n")
+            tenant_fields("kind: ConfigMap\ndata: {tenant: 6fbeeed656, capacity: 2Gi}\n")
                 .unwrap_err()
                 .contains("carries no sycophant.md/target")
         );
@@ -174,12 +157,12 @@ mod tests {
     #[test]
     fn owner_hash_is_first_16_hex_of_sha256() {
         let h = owner_hash(
-            "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#operator",
+            "https://sycophant-dex.sycophant-system.svc.cluster.local:5556/dex#sysadmin",
         );
         assert_eq!(h.len(), 16);
         assert!(h
             .chars()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
-        assert_eq!(h, "027164b38d531173");
+        assert_eq!(h, "849670e33d33d02e");
     }
 }
